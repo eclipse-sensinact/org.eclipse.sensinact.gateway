@@ -14,6 +14,7 @@ package org.eclipse.sensinact.northbound.rest.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -23,6 +24,7 @@ import static org.mockito.Mockito.when;
 import java.security.Principal;
 import java.util.Map;
 
+import org.eclipse.sensinact.northbound.security.api.PrincipalUserInfo;
 import org.eclipse.sensinact.northbound.security.api.UserInfo;
 import org.eclipse.sensinact.northbound.session.SensiNactSession;
 import org.eclipse.sensinact.northbound.session.SensiNactSessionManager;
@@ -118,5 +120,16 @@ public class SensinactSessionProviderTest {
         endRequest();
 
         assertFalse(user.isMemberOfGroup("admin"));
+    }
+
+    @Test
+    void principalIsReadDuringTheRequestOnly() {
+        PrincipalUserInfo user = (PrincipalUserInfo) sessionUserOf("adminTester");
+
+        assertEquals("adminTester", user.getPrincipal().getName());
+
+        // The session must not keep the token of a request that is over
+        endRequest();
+        assertNull(user.getPrincipal());
     }
 }
