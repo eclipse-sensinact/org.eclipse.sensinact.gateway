@@ -16,6 +16,7 @@ import java.security.Principal;
 import java.util.Collection;
 
 import org.eclipse.sensinact.northbound.rest.impl.AuthenticationFilter.UserInfoPrincipal;
+import org.eclipse.sensinact.northbound.security.api.PrincipalUserInfo;
 import org.eclipse.sensinact.northbound.security.api.UserInfo;
 import org.eclipse.sensinact.northbound.session.SensiNactSession;
 import org.eclipse.sensinact.northbound.session.SensiNactSessionManager;
@@ -46,7 +47,7 @@ public class SensinactSessionProvider implements ContextResolver<SensiNactSessio
      * the last user id read from the context is therefore kept for the calls
      * made outside of a request
      */
-    class MyUserInfo implements UserInfo {
+    class MyUserInfo implements PrincipalUserInfo {
 
         private volatile String userId;
 
@@ -66,6 +67,18 @@ public class SensinactSessionProvider implements ContextResolver<SensiNactSessio
                 LOG.debug("Can't read the user id outside of a request, keeping {}", userId, e);
             }
             return userId;
+        }
+
+        @Override
+        public Principal getPrincipal() {
+            // Not kept: the default session outlives the token of the request
+            try {
+                return context.getUserPrincipal();
+            } catch (IllegalStateException e) {
+                // Outside of a request, the injected context can't be used
+                LOG.debug("Can't read the principal of user {} outside of a request", userId, e);
+                return null;
+            }
         }
 
         @Override
