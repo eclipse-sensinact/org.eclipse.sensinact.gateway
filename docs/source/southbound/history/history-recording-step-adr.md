@@ -325,7 +325,7 @@ restarted.**
   and a factory can be a two-argument lambda. Cons: the signature cannot evolve without a
   major version.
 
-**10. Creation of a step: `create` is called while the engine holds its lock.**
+**9. Creation of a step: `create` is called while the engine holds its lock.**
 
 - Pros: the selection, the creation and the swap of the steps of a backend happen in one
   consistent state of the factories, storages and filters; no lock order to define.
