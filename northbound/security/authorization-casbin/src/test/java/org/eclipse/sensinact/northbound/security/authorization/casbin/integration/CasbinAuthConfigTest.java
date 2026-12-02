@@ -23,6 +23,7 @@ import java.util.Collection;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.eclipse.sensinact.core.annotation.verb.ACT;
 import org.eclipse.sensinact.core.annotation.verb.ActParam;
@@ -211,6 +212,63 @@ public class CasbinAuthConfigTest {
             assertEquals("comment:toto", session.actOnResource("public", "action", "comment", Map.of("text", "toto")));
         } finally {
             svcReg.unregister();
+        }
+    }
+
+    @Test
+    @WithConfiguration(pid = Constants.CONFIGURATION_PID, location = "?", properties = {
+            @Property(key = "name", value = "userActTest"),
+            @Property(key = "scope", value = "CasbinAuthConfigTest"),
+            @Property(key = "allowByDefault", value = "false"),
+            @Property(key = "policies", type = Type.Array, value = {
+                    "role:user, *, *, *, *, *, describe|read, allow, 1000",
+                    "role:user, *, *, public, action, note, act, allow, 0", }) })
+    void userActTest(@InjectService(filter = "(name=userActTest)") AuthorizationEngine engine) throws Exception {
+        // Writing is not granted to users: a refusal tells that the engine is bound
+        awaitEngineBound(() -> sessionManager.createNewSession(makeUser("bar", "user")),
+                s -> s.setResourceValue("provider", "svc", "rc", 42));
+        final SensiNactSession session = sessionManager.createNewSession(makeUser("bar", "user"));
+
+        thread.execute(new AbstractSensinactCommand<Void>() {
+            @Override
+            protected Promise<Void> call(SensinactDigitalTwin twin, SensinactModelManager modelMgr, PromiseFactory pf) {
+                Service service = modelMgr.getModel("public").getServices().get("action");
+                for (String name : List.of("note", "erase")) {
+                    service.createResource(name).withResourceType(ResourceType.ACTION).withType(String.class)
+                            .withAction(List.of(Map.entry("text", String.class))).build();
+                }
+                return pf.resolved(null);
+            }
+        }).getValue();
+
+        final NoteHandler handler = new NoteHandler();
+        var svcReg = ctx.registerService(NoteHandler.class, handler,
+                new Hashtable<>(Map.of(WhiteboardConstants.PROP_RESOURCE, "true")));
+        try {
+            // ACT is granted on "note" only: describing "erase" does not allow calling it
+            assertEquals("note:toto", session.actOnResource("public", "action", "note", Map.of("text", "toto")));
+            assertNotNull(session.describeResource("public", "action", "erase"));
+            assertThrows(NotPermittedException.class,
+                    () -> session.actOnResource("public", "action", "erase", Map.of("text", "toto")));
+            assertEquals(List.of("note"), handler.calls);
+        } finally {
+            svcReg.unregister();
+        }
+    }
+
+    public static class NoteHandler {
+        final List<String> calls = new CopyOnWriteArrayList<>();
+
+        @ACT(model = "public", service = "action", resource = "note")
+        public String note(@ActParam("text") String text) {
+            calls.add("note");
+            return "note:" + text;
+        }
+
+        @ACT(model = "public", service = "action", resource = "erase")
+        public String erase(@ActParam("text") String text) {
+            calls.add("erase");
+            return "erased";
         }
     }
 

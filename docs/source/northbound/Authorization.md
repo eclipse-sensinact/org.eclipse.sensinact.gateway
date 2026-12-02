@@ -33,6 +33,10 @@ The Casbin policies format used byu Eclipse sensiNact is as follows:
 - `effect`: the policy effect (`allow` or `deny`)
 - `priority`: the priority of the rule, the lower the value, the higher the priority
 
+Calling an action resource, over REST or the WebSocket, needs `ACT` on that resource: `DESCRIBE` only lets a user see it.
+With `allowByDefault` set to false, users can call only the actions a policy grants them `ACT` on, for example:
+`role:user, *, *, *, *, *, ACT, allow, 1000` for every action, or the `role:manager` line of the sample below for some of them.
+
 ### Sample configuration
 
 Here is a sample authorization configuration:
