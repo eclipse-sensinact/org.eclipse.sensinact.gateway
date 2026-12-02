@@ -372,7 +372,6 @@ public class MqttClientHandler implements MqttCallback {
             return;
         }
         final SensiNactMqttMessage snMessage = new SensiNactMqttMessage(handlerId, topic, message);
-        client.messageArrivedComplete(message.getId(), message.getQos());
 
         Map<IMqttMessageListener, Predicate<String>> listenersCopy;
         synchronized(lock) {
@@ -391,6 +390,7 @@ public class MqttClientHandler implements MqttCallback {
                 }
             }
         }
+        client.messageArrivedComplete(message.getId(), message.getQos());
     }
 
     /**
