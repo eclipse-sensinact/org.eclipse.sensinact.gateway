@@ -365,10 +365,17 @@ public class MqttClientHandler implements MqttCallback {
 
     @Override
     public void messageArrived(String topic, MqttMessage message) throws Exception {
+        // deactivate() can clear the field while the listeners are running
+        final MqttClient currentClient = client;
+        if (currentClient == null) {
+            logger.warn("{}: Ignoring MQTT message on topic=[{}], the handler is stopped", source, topic);
+            return;
+        }
+
         // Prepare the message
         if (message.isDuplicate()) {
             logger.warn("Ignoring duplicate MQTT message on topic=[{}]: {}", topic, message);
-            client.messageArrivedComplete(message.getId(), message.getQos());
+            currentClient.messageArrivedComplete(message.getId(), message.getQos());
             return;
         }
         final SensiNactMqttMessage snMessage = new SensiNactMqttMessage(handlerId, topic, message);
@@ -390,7 +397,8 @@ public class MqttClientHandler implements MqttCallback {
                 }
             }
         }
-        client.messageArrivedComplete(message.getId(), message.getQos());
+        // Acknowledge once the message is processed
+        currentClient.messageArrivedComplete(message.getId(), message.getQos());
     }
 
     /**
