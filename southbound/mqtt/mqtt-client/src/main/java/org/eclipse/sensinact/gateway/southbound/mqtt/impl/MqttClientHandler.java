@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.UUID;
@@ -69,6 +70,17 @@ public class MqttClientHandler implements MqttCallback {
      * Reconnection delay in milliseconds
      */
     private int reconnectDelayMs;
+
+    /**
+     * Max reconnection delay in milliseconds
+     */
+    private int reconnectMaxDelayMs;
+
+    /**
+     * Number of consecutive connect failures, used to adjust the reconnect delay.
+     * This is 0 if the connection is currently established.
+     */
+    private AtomicInteger nbConsecutiveConnectFailures;
 
     /**
      * Reconnection task
@@ -138,6 +150,13 @@ public class MqttClientHandler implements MqttCallback {
         } else if (reconnectDelayMs > Duration.ofHours(1).toMillis()) {
             reconnectDelayMs = (int) Duration.ofHours(1).toMillis();
         }
+        reconnectMaxDelayMs = config.client_reconnect_max_delay();
+        if (reconnectMaxDelayMs < reconnectDelayMs) {
+            reconnectMaxDelayMs = reconnectDelayMs;
+        } else if (reconnectMaxDelayMs > Duration.ofHours(24).toMillis()) {
+            reconnectMaxDelayMs = (int) Duration.ofHours(24).toMillis();
+        }
+        nbConsecutiveConnectFailures = new AtomicInteger(0);
         final String brokerUri = makeBrokerUri(config);
         clientId = makeClientId(config);
         topics = config.topics();
@@ -164,6 +183,8 @@ public class MqttClientHandler implements MqttCallback {
         client.setManualAcks(true);
         try {
             client.connect(connectOptions);
+            subscribe();
+            nbConsecutiveConnectFailures.set(0);
         } catch (MqttException e) {
             if (e.getCause() instanceof ConnectException) {
                 connectionLost(e);
@@ -177,8 +198,6 @@ public class MqttClientHandler implements MqttCallback {
                 throw e;
             }
         }
-
-        subscribe();
 
         // All done
         logger.info("MQTT client {} started", clientId);
@@ -302,8 +321,17 @@ public class MqttClientHandler implements MqttCallback {
      */
     @Override
     public void connectionLost(final Throwable cause) {
-        logger.warn("{}: Connection to the broker lost: {}. Waiting before reconnecting.", source,
-                cause.getMessage());
+        long delayMs = reconnectDelayMs;
+        int nbFailures = nbConsecutiveConnectFailures.incrementAndGet();
+        for (int i = 0; i < nbFailures-1; i++) {
+            delayMs = delayMs * 2;
+            if (delayMs >= reconnectMaxDelayMs) {
+                delayMs = reconnectMaxDelayMs;
+                break;
+            }
+        }
+        logger.warn("{}: Connection to the broker lost: {}. {} tries so far, wait {}ms before reconnecting.", source,
+                cause.getMessage(), nbFailures, delayMs);
 
         if (reconnectTimer != null) {
             reconnectTimer.cancel();
@@ -316,24 +344,23 @@ public class MqttClientHandler implements MqttCallback {
             public void run() {
                 try {
                     if (client == null) {
-                        logger.error("{}: Trying to reconnect a null client.", source);
+                        logger.error("{}: Trying to connect a null client.", source);
                         return;
                     }
                     client.connect(connectOptions);
+                    subscribe();
+                    nbConsecutiveConnectFailures.set(0);
                 } catch (MqttException e) {
-                    if (e.getCause() instanceof ConnectException) {
-                        logger.error("{}: Error trying to reconnect to the broker: {}", source, e.getMessage(), e);
-                        connectionLost(e);
+                    if (e.getReasonCode() == MqttException.REASON_CODE_CLIENT_CLOSED) {
+                        // REASON_CODE_CLIENT_CLOSED means the handler was shut down, so it should not be retried.
+                        return;
                     } else {
-                        logger.error(
-                                "{}: Fatal error trying to reconnect to the broker: {}. No further reconnection will be attempted",
-                                source, e.getMessage(), e);
+                        logger.error("{}: Error trying to connect to the broker: {}", source, e.getMessage(), e);
+                        connectionLost(e);
                     }
-                    return;
                 }
-                subscribe();
             }
-        }, reconnectDelayMs);
+        }, delayMs);
     }
 
     @Override
