@@ -12,6 +12,7 @@
 **********************************************************************/
 package org.eclipse.sensinact.northbound.session.impl;
 
+import static org.eclipse.sensinact.core.authorization.PermissionLevel.ACT;
 import static org.eclipse.sensinact.core.authorization.PermissionLevel.DESCRIBE;
 import static org.eclipse.sensinact.core.authorization.PermissionLevel.READ;
 import static org.eclipse.sensinact.core.authorization.PermissionLevel.UPDATE;
@@ -336,7 +337,8 @@ public class SensiNactSessionImpl implements SensiNactSession {
                                 return pf.failed(new NotPermittedException(authFailureMessage.get()));
                             }
                         }
-                        if (sensinactResource.getResourceType() == ResourceType.ACTION) {
+                        // An action has no value nor metadata to work on: only ACT applies to it
+                        if (permissionLevel != ACT && sensinactResource.getResourceType() == ResourceType.ACTION) {
                             return pf.resolved(null);
                         }
                         return work.apply(sensinactResource);
@@ -401,16 +403,8 @@ public class SensiNactSessionImpl implements SensiNactSession {
 
     @Override
     public Object actOnResource(String provider, String service, String resource, Map<String, Object> parameters) {
-        return safeExecute(new ResourceCommand<Object>(provider, service, resource) {
-            @Override
-            protected Promise<Object> call(SensinactResource resource, PromiseFactory pf) {
-                try {
-                    return resource.act(parameters);
-                } catch (Throwable t) {
-                    return pf.failed(t);
-                }
-            }
-        });
+        return doResourceWork(provider, service, resource, sr -> sr.act(parameters), ACT, () -> String.format("The user %s does not have permission to act on resource %s",
+                user.getUserId(), String.format("%s/%s/%s", provider, service, resource)));
     }
 
     @Override
