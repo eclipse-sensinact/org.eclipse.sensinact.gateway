@@ -592,7 +592,12 @@ public class SensiNactSessionImpl implements SensiNactSession {
             final ServiceDescription description = new ServiceDescription();
             description.service = snSvc.getName();
             description.provider = snSvc.getProvider().getName();
-            description.resources = List.copyOf(snSvc.getResources().keySet());
+            // Only the resources the caller may describe, as in the snapshot of the service
+            final SensinactProvider sp = snSvc.getProvider();
+            description.resources = snSvc.getResources().keySet().stream()
+                    .filter(r -> authorizer.hasResourcePermission(DESCRIBE, sp.getModelPackageUri(),
+                            sp.getModelName(), sp.getName(), snSvc.getName(), r))
+                    .toList();
             return description;
         });
     }

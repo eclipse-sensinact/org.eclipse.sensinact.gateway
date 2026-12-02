@@ -34,6 +34,7 @@ import org.eclipse.sensinact.core.command.GatewayThread;
 import org.eclipse.sensinact.core.push.DataUpdate;
 import org.eclipse.sensinact.core.push.dto.GenericDto;
 import org.eclipse.sensinact.core.snapshot.ProviderSnapshot;
+import org.eclipse.sensinact.core.snapshot.ResourceSnapshot;
 import org.eclipse.sensinact.core.snapshot.ServiceSnapshot;
 import org.eclipse.sensinact.core.twin.SensinactDigitalTwin;
 import org.eclipse.sensinact.core.twin.SensinactProvider;
@@ -274,13 +275,26 @@ public class SessionAuthorizerProviderContentTest {
         assertEquals(List.of("svc2"), snapshot.getServices().stream().map(ServiceSnapshot::getName).toList());
     }
 
+    @Test
+    void testTheDescriptionOfAServiceListsOnlyTheResourcesItMayDescribe() throws Exception {
+        // svc1 holds r1 and r2: it is allowed from r1, and r2 is denied by name
+        allowOnlyWhatContains("r1");
+        assertEquals(List.of("r1"), session().describeService(PROVIDER, "svc1").resources);
+        // Same answer as the snapshot of the service
+        assertEquals(List.of("r1"), session().serviceSnapshot(PROVIDER, "svc1").getResources().stream()
+                .map(ResourceSnapshot::getName).toList());
+    }
+
     // The engine under test
 
     private static final class RecordingEngine implements AuthorizationEngine {
 
         private final Recorder recorder;
 
-        /** The resource that a provider or a service must contain to be allowed, null to allow everything */
+        /**
+         * The resource that a provider or a service must contain to be allowed, and the only resource allowed by
+         * name, null to allow everything
+         */
         private final String required;
 
         RecordingEngine(Recorder recorder, String required) {
@@ -346,7 +360,7 @@ public class SessionAuthorizerProviderContentTest {
                 @Override
                 public boolean hasResourcePermission(PermissionLevel level, String uri, String model, String provider,
                         String service, String resource) {
-                    return true;
+                    return required == null || required.equals(resource);
                 }
             };
         }
