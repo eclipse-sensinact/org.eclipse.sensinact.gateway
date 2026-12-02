@@ -51,8 +51,10 @@ import org.osgi.framework.Bundle;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.Constants;
 import org.osgi.framework.ServiceFactory;
+import org.osgi.framework.ServiceReference;
 import org.osgi.framework.ServiceRegistration;
 import org.osgi.service.cm.Configuration;
+import org.osgi.service.cm.ConfigurationAdmin;
 import org.osgi.test.common.annotation.InjectBundleContext;
 import org.osgi.test.common.annotation.InjectService;
 import org.osgi.test.common.annotation.Property;
@@ -462,6 +464,75 @@ public class HistoryCoreIntegrationTest {
                 unregisterQuietly(storageRegistration);
             }
             unregisterQuietly(factoryRegistration);
+        }
+    }
+
+    @Test
+    void historyRecordsNothingUntilItsRequiredFilterIsRegistered(@InjectBundleContext BundleContext context,
+            @InjectService ConfigurationAdmin configAdmin,
+            @InjectService(filter = "(" + HistoryProvider.PROP_NAME + "=" + SECOND_PROVIDER_NAME
+                    + ")", cardinality = 0) ServiceAware<HistoryProvider> secondAware)
+            throws Exception {
+        path = new ResourcePath("sensorRequiredFilter", "data", "temperature");
+        InMemoryHistoryStorage secondStorage = new InMemoryHistoryStorage(100);
+        ServiceRegistration<HistoryStorage> storageRegistration = context.registerService(HistoryStorage.class,
+                secondStorage, new Hashtable<>(Map.of(HistoryStorage.PROP_NAME, SECOND_PROVIDER_NAME,
+                        HistoryStorage.PROP_REQUIRED_FILTERS, new String[] { "required-it" })));
+        Configuration filterConfig = null;
+        try {
+            assertNotNull(secondAware.waitForService(5000), "second history provider did not appear");
+
+            // the first history has no required filter and records the update: the second one does not
+            pushTemperature(21.0d, TS_1);
+            awaitCount(1);
+            Thread.sleep(500);
+            assertEquals(0, secondStorage.count(path, TimeRange.ALL));
+
+            filterConfig = configAdmin.getFactoryConfiguration("sensinact.history.filter", "required-it", "?");
+            filterConfig.update(new Hashtable<>(Map.of("name", "required-it", "target", SECOND_PROVIDER_NAME)));
+            awaitTrue("the second history to record once its filter is registered", () -> {
+                try {
+                    pushTemperature(22.0d, TS_1.plusSeconds(60));
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+                return secondStorage.count(path, TimeRange.ALL) > 0;
+            });
+
+            // a change of the filter replaces it without a moment without filter: the history keeps recording
+            ServiceReference<HistoryIngestFilter> before = context.getServiceReference(HistoryIngestFilter.class);
+            filterConfig.update(new Hashtable<>(Map.of("name", "required-it", "target", SECOND_PROVIDER_NAME,
+                    "change.mode", "all")));
+            awaitTrue("the filter to be replaced", () -> {
+                ServiceReference<HistoryIngestFilter> now = context.getServiceReference(HistoryIngestFilter.class);
+                return now != null && !now.equals(before);
+            });
+            long beforeChange = secondStorage.count(path, TimeRange.ALL);
+            pushTemperature(22.5d, TS_1.plusSeconds(90));
+            awaitTrue("the second history to record after the change of its filter",
+                    () -> secondStorage.count(path, TimeRange.ALL) > beforeChange);
+
+            // without its required filter, the history stops recording again
+            filterConfig.delete();
+            filterConfig = null;
+            awaitTrue("the filter to disappear", () -> context.getServiceReference(HistoryIngestFilter.class) == null);
+            long recorded = secondStorage.count(path, TimeRange.ALL);
+            pushTemperature(23.0d, TS_1.plusSeconds(120));
+            // the first history records it, so the update went through the engine
+            awaitTrue("the first history to record the last update", () -> {
+                try {
+                    return provider.getFirstValues(path, 100, 0).stream().anyMatch(v -> v.getValue().equals(23.0d));
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            Thread.sleep(500);
+            assertEquals(recorded, secondStorage.count(path, TimeRange.ALL));
+        } finally {
+            if (filterConfig != null) {
+                filterConfig.delete();
+            }
+            storageRegistration.unregister();
         }
     }
 }

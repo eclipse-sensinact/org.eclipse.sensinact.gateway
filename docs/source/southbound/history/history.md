@@ -80,6 +80,11 @@ with the entries:
 * `change.max.interval`: heartbeat (ISO-8601 duration) — store a value regardless of the
   deadband when the last stored value is older than this
 
+A filter registered by another component, for example one generated from a product setting, can be
+registered after the storage: name it in the `required.filters` entry of the storage configuration,
+and the history records nothing until it is registered. A change of a filter configuration registers
+the new filter before the previous one is removed, so the history never runs without it.
+
 Deadband comparisons are always made against the last *stored* value, so a slow drift is
 recorded once it accumulates past the threshold. Filter configurations can be added,
 changed and removed at runtime; stored data is not affected.

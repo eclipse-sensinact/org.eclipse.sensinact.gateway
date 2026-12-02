@@ -32,6 +32,7 @@ import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.ConfigurationPolicy;
 import org.osgi.service.component.annotations.Deactivate;
+import org.osgi.service.component.annotations.Modified;
 import org.osgi.service.component.annotations.Reference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,8 +45,9 @@ import tools.jackson.databind.ObjectMapper;
  * configuration: declarative include/exclude resource selectors, optional
  * provider targeting and an optional change condition (on-change/deadband
  * with heartbeat). Registered as a {@link HistoryIngestFilter} whiteboard
- * service; configuration changes restart the component and thus re-register
- * the filter — no backend restart involved.
+ * service; a configuration change registers the new filter before the
+ * previous one is unregistered, so that a history that requires the filter
+ * never runs without it — no backend restart involved.
  */
 @Component(service = {}, immediate = true, configurationPid = HistorizationFilterFactory.PID, configurationPolicy = ConfigurationPolicy.REQUIRE)
 public class HistorizationFilterFactory {
@@ -77,10 +79,25 @@ public class HistorizationFilterFactory {
 
     private final ObjectMapper mapper = new ObjectMapper();
 
+    private BundleContext context;
     private ServiceRegistration<HistoryIngestFilter> registration;
 
     @Activate
     void start(BundleContext context, Config config, Map<String, Object> rawConfig) {
+        this.context = context;
+        registration = register(config, rawConfig);
+    }
+
+    @Modified
+    void update(Config config, Map<String, Object> rawConfig) {
+        ServiceRegistration<HistoryIngestFilter> previous = registration;
+        registration = register(config, rawConfig);
+        if (previous != null) {
+            previous.unregister();
+        }
+    }
+
+    private ServiceRegistration<HistoryIngestFilter> register(Config config, Map<String, Object> rawConfig) {
         String name = config.name().isBlank() ? String.valueOf(rawConfig.get("service.pid")) : config.name();
 
         ICriterion include = parse(config.include_resources());
@@ -89,9 +106,11 @@ public class HistorizationFilterFactory {
 
         ConfiguredIngestFilter filter = new ConfiguredIngestFilter(name, List.of(config.target()), include, exclude,
                 changeCondition);
-        registration = context.registerService(HistoryIngestFilter.class, filter, null);
+        ServiceRegistration<HistoryIngestFilter> registered = context.registerService(HistoryIngestFilter.class,
+                filter, null);
         logger.info("Historization filter {} registered (targets: {})", name,
                 config.target().length == 0 ? "all" : String.join(",", config.target()));
+        return registered;
     }
 
     @Deactivate

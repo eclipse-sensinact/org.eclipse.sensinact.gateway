@@ -42,6 +42,8 @@ public class InMemoryHistoryStore {
         String[] include_resources() default { "{}" };
 
         String[] exclude_resources() default {};
+
+        String[] required_filters() default {};
     }
 
     private ServiceRegistration<HistoryStorage> registration;
@@ -53,6 +55,9 @@ public class InMemoryHistoryStore {
         properties.put(HistoryStorage.PROP_INCLUDE, config.include_resources());
         if (config.exclude_resources().length > 0) {
             properties.put(HistoryStorage.PROP_EXCLUDE, config.exclude_resources());
+        }
+        if (config.required_filters().length > 0) {
+            properties.put(HistoryStorage.PROP_REQUIRED_FILTERS, config.required_filters());
         }
         registration = context.registerService(HistoryStorage.class,
                 new InMemoryHistoryStorage(config.max_page_size()), properties);

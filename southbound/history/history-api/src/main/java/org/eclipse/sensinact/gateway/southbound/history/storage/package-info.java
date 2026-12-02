@@ -23,5 +23,5 @@
  * can replace the step that records the accepted updates.
  */
 @org.osgi.annotation.bundle.Export
-@org.osgi.annotation.versioning.Version("1.1.0")
+@org.osgi.annotation.versioning.Version("1.2.0")
 package org.eclipse.sensinact.gateway.southbound.history.storage;

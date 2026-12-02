@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.eclipse.sensinact.core.command.AbstractTwinCommand;
@@ -202,8 +203,19 @@ public class HistoryStorageManager {
         }
         ManagedBackend backend = new ManagedBackend(providerName, storage,
                 parseSelectors(reference, HistoryStorage.PROP_INCLUDE),
-                parseSelectors(reference, HistoryStorage.PROP_EXCLUDE));
+                parseSelectors(reference, HistoryStorage.PROP_EXCLUDE), requiredFilters(reference));
         backends.put(reference, backend);
+    }
+
+    private static Set<String> requiredFilters(ServiceReference<HistoryStorage> reference) {
+        Object value = reference.getProperty(HistoryStorage.PROP_REQUIRED_FILTERS);
+        if (value instanceof String[] names) {
+            return Set.copyOf(Arrays.asList(names));
+        }
+        if (value instanceof String name) {
+            return Set.of(name);
+        }
+        return Set.of();
     }
 
     void removeStorage(ServiceReference<HistoryStorage> reference) {
@@ -292,6 +304,7 @@ public class HistoryStorageManager {
         private final HistoryStorage storage;
         private final IngestionPipeline pipeline;
         private final HistoryProviderEngine engine;
+        private final Set<String> requiredFilters;
 
         private ServiceReference<HistoryRecordingStepFactory> stepFactory;
         private ServiceRegistration<?> listenerRegistration;
@@ -300,9 +313,11 @@ public class HistoryStorageManager {
         private Set<String> listenerTopics = Set.of();
         private boolean started;
 
-        ManagedBackend(String name, HistoryStorage storage, ICriterion include, ICriterion exclude) {
+        ManagedBackend(String name, HistoryStorage storage, ICriterion include, ICriterion exclude,
+                Set<String> requiredFilters) {
             this.name = name;
             this.storage = storage;
+            this.requiredFilters = requiredFilters;
             this.pipeline = new IngestionPipeline(name, storage, include, exclude);
             this.pipeline.setFilters(applicableFilters(name));
             this.engine = new HistoryProviderEngine(name, storage);
@@ -367,9 +382,24 @@ public class HistoryStorageManager {
             });
         }
 
+        /** Whether every required filter is registered and applies to this history */
+        private boolean filtersReady() {
+            if (requiredFilters.isEmpty()) {
+                return true;
+            }
+            Set<String> present = applicableFilters(name).stream().map(HistoryIngestFilter::name)
+                    .filter(Objects::nonNull).collect(Collectors.toSet());
+            return present.containsAll(requiredFilters);
+        }
+
         @SuppressWarnings("deprecation")
         void start() {
-            registerListener();
+            if (filtersReady()) {
+                registerListener();
+            } else {
+                logger.info("History provider {} records nothing until its required filters {} are registered",
+                        name, requiredFilters);
+            }
 
             providerRegistration = context.registerService(HistoryProvider.class, engine,
                     new Hashtable<>(Map.of(HistoryProvider.PROP_NAME, name)));
@@ -390,9 +420,30 @@ public class HistoryStorageManager {
             logger.info("History provider {} is online", name);
         }
 
+        /**
+         * Applies the filters; without its required filters the history stops listening, so that it records
+         * nothing that they would have left out, and listens again once they are back
+         */
         void updateFilters() {
             pipeline.setFilters(applicableFilters(name));
-            if (started && !pipeline.topics().equals(listenerTopics)) {
+            if (!started) {
+                return;
+            }
+            if (!filtersReady()) {
+                if (listenerRegistration != null) {
+                    safeUnregister(listenerRegistration);
+                    listenerRegistration = null;
+                    listenerTopics = Set.of();
+                    logger.info("History provider {} records nothing until its required filters {} are registered",
+                            name, requiredFilters);
+                }
+                return;
+            }
+            if (listenerRegistration == null) {
+                registerListener();
+                logger.info("History provider {} records: its required filters {} are registered", name,
+                        requiredFilters);
+            } else if (!pipeline.topics().equals(listenerTopics)) {
                 registerListener();
             }
         }

@@ -51,6 +51,13 @@ public interface HistoryStorage {
     /** Service property (String[], optional): JSON ResourceSelector excludes. */
     String PROP_EXCLUDE = "sensinact.history.exclude.resources";
 
+    /**
+     * Service property (String[], optional): names of the {@link HistoryIngestFilter} services that must be
+     * registered, and apply to this history provider, before it records anything. Until then no value is recorded,
+     * so that a filter registered after the storage applies to the first value.
+     */
+    String PROP_REQUIRED_FILTERS = "sensinact.history.required.filters";
+
     Set<HistoryCapability> capabilities();
 
     int maxPageSize();

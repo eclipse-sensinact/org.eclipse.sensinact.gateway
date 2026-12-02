@@ -39,6 +39,9 @@ The provider expects a configuration with PID `sensinact.history.timescale` with
 * `exclude.resources`: array of JSON-encoded resource selectors excluding resources after the include
   selection
 * `max.page.size`: largest page a single range query returns (10000 by default)
+* `required.filters`: names of the historization filters that must be registered before the history
+  records anything (none by default). Until they are all registered, and while one of them is missing,
+  no value is recorded, so that a filter registered after the storage applies to the first value.
 
 Changes to the selector properties take effect immediately, without restarting the database connection.
 For richer runtime filtering — including change-based suppression (deadband) — see the historization
