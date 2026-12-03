@@ -29,6 +29,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
+import org.eclipse.sensinact.core.authorization.NotPermittedException;
 import org.eclipse.sensinact.core.notification.ClientDataListener;
 import org.eclipse.sensinact.core.notification.ClientLifecycleListener;
 import org.eclipse.sensinact.core.notification.ResourceNotification;
@@ -436,20 +437,36 @@ public class RestNorthbound implements IRestNorthbound {
     public AbstractResultDTO resourceAct(final String providerId, final String serviceName, final String rcName,
             final WrappedAccessMethodCallParametersDTO parameters) {
 
-        final ResourceShortDescription rcDesc = getSession().describeResourceShort(providerId, serviceName, rcName);
+        final SensinactPath path = new SensinactPath(providerId, serviceName, rcName);
+        final ResourceShortDescription rcDesc;
+        try {
+            rcDesc = getSession().describeResourceShort(providerId, serviceName, rcName);
+        } catch (Throwable t) {
+            // Thrown before the query handler: answer the same error it gives for the other operations (403 when
+            // the action may not be described, 500 for an expired session or a failing authorization engine)
+            if (t instanceof NotPermittedException) {
+                // A routine refusal: no stack trace, so that probing hidden actions cannot flood the log
+                logger.debug("Action {} refused: {}", path.toUri(), t.getMessage());
+            } else {
+                logger.error("Error describing the action {}: {}", path.toUri(), t.getMessage(), t);
+            }
+            final ErrorResultDTO error = new ErrorResultDTO(t);
+            error.uri = path.toUri();
+            return error;
+        }
         if (rcDesc == null) {
             // Unknown resource
             final ErrorResultDTO error = new ErrorResultDTO();
             error.statusCode = 404;
             error.error = "Resource not found";
-            error.uri = String.join("/", providerId, serviceName, rcName);
+            error.uri = path.toUri();
             return error;
         }
 
         final List<Entry<String, Class<?>>> actMethodArgumentsTypes = rcDesc.actMethodArgumentsTypes;
 
         final QueryActDTO query = new QueryActDTO();
-        query.uri = new SensinactPath(providerId, serviceName, rcName);
+        query.uri = path;
         query.parameters = extractActParams(actMethodArgumentsTypes, parameters.parameters);
         return handleQuery(query);
     }
