@@ -81,9 +81,15 @@ with the entries:
   deadband when the last stored value is older than this
 
 A filter registered by another component, for example one generated from a product setting, can be
-registered after the storage: name it in the `required.filters` entry of the storage configuration,
-and the history records nothing until it is registered. A change of a filter configuration registers
-the new filter before the previous one is removed, so the history never runs without it.
+registered after the storage: name it in the `required.filters` entry of the storage configuration
+(the [Timescale backend](./timescale.md#configuration) and the in-memory backend, PID
+`sensinact.history.inmemory`, both have it), and the history records nothing until it is registered.
+The entry matches the `name` of the filter, so a filter configuration must set `name`, and the name
+must be unique: for a filter configuration the default name is its generated `service.pid`, and with a
+mistyped name the history records nothing, with only an info log to tell it. A change of a filter
+configuration registers the new filter before the previous one is removed, so the history never runs
+without it. If the new configuration is invalid, the previous filter is removed too and the history
+records nothing until a valid configuration is set.
 
 Deadband comparisons are always made against the last *stored* value, so a slow drift is
 recorded once it accumulates past the threshold. Filter configurations can be added,

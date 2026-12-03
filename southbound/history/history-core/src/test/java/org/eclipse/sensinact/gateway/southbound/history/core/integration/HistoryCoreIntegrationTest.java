@@ -50,7 +50,10 @@ import org.opentest4j.AssertionFailedError;
 import org.osgi.framework.Bundle;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.Constants;
+import org.osgi.framework.InvalidSyntaxException;
+import org.osgi.framework.ServiceEvent;
 import org.osgi.framework.ServiceFactory;
+import org.osgi.framework.ServiceListener;
 import org.osgi.framework.ServiceReference;
 import org.osgi.framework.ServiceRegistration;
 import org.osgi.service.cm.Configuration;
@@ -467,6 +470,29 @@ public class HistoryCoreIntegrationTest {
         }
     }
 
+    /** The name of a filter, null when the service is gone */
+    private static String nameOf(BundleContext context, ServiceReference<HistoryIngestFilter> reference) {
+        HistoryIngestFilter filter = context.getService(reference);
+        if (filter == null) {
+            return null;
+        }
+        try {
+            return filter.name();
+        } finally {
+            context.ungetService(reference);
+        }
+    }
+
+    /** The registered filters of a name, whatever the other filters of the framework */
+    private static List<ServiceReference<HistoryIngestFilter>> filtersNamed(BundleContext context, String name) {
+        try {
+            return context.getServiceReferences(HistoryIngestFilter.class, null).stream()
+                    .filter(reference -> name.equals(nameOf(context, reference))).toList();
+        } catch (InvalidSyntaxException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     @Test
     void historyRecordsNothingUntilItsRequiredFilterIsRegistered(@InjectBundleContext BundleContext context,
             @InjectService ConfigurationAdmin configAdmin,
@@ -500,13 +526,30 @@ public class HistoryCoreIntegrationTest {
             });
 
             // a change of the filter replaces it without a moment without filter: the history keeps recording
-            ServiceReference<HistoryIngestFilter> before = context.getServiceReference(HistoryIngestFilter.class);
-            filterConfig.update(new Hashtable<>(Map.of("name", "required-it", "target", SECOND_PROVIDER_NAME,
-                    "change.mode", "all")));
-            awaitTrue("the filter to be replaced", () -> {
-                ServiceReference<HistoryIngestFilter> now = context.getServiceReference(HistoryIngestFilter.class);
-                return now != null && !now.equals(before);
-            });
+            // (the new filter is registered before the previous one is unregistered)
+            List<ServiceReference<HistoryIngestFilter>> before = filtersNamed(context, "required-it");
+            assertEquals(1, before.size());
+            List<String> events = new CopyOnWriteArrayList<>();
+            ServiceListener listener = event -> {
+                if (event.getType() == ServiceEvent.REGISTERED || event.getType() == ServiceEvent.UNREGISTERING) {
+                    @SuppressWarnings("unchecked")
+                    ServiceReference<HistoryIngestFilter> ref = (ServiceReference<HistoryIngestFilter>) event
+                            .getServiceReference();
+                    if ("required-it".equals(nameOf(context, ref))) {
+                        events.add(event.getType() == ServiceEvent.REGISTERED ? "registered" : "unregistering");
+                    }
+                }
+            };
+            context.addServiceListener(listener, "(objectClass=" + HistoryIngestFilter.class.getName() + ")");
+            try {
+                filterConfig.update(new Hashtable<>(Map.of("name", "required-it", "target", SECOND_PROVIDER_NAME,
+                        "change.mode", "all")));
+                awaitTrue("the filter to be replaced", () -> events.size() == 2);
+                assertEquals(List.of("registered", "unregistering"), events);
+            } finally {
+                context.removeServiceListener(listener);
+            }
+            assertEquals(1, filtersNamed(context, "required-it").size());
             long beforeChange = secondStorage.count(path, TimeRange.ALL);
             pushTemperature(22.5d, TS_1.plusSeconds(90));
             awaitTrue("the second history to record after the change of its filter",
@@ -515,7 +558,7 @@ public class HistoryCoreIntegrationTest {
             // without its required filter, the history stops recording again
             filterConfig.delete();
             filterConfig = null;
-            awaitTrue("the filter to disappear", () -> context.getServiceReference(HistoryIngestFilter.class) == null);
+            awaitTrue("the filter to disappear", () -> filtersNamed(context, "required-it").isEmpty());
             long recorded = secondStorage.count(path, TimeRange.ALL);
             pushTemperature(23.0d, TS_1.plusSeconds(120));
             // the first history records it, so the update went through the engine

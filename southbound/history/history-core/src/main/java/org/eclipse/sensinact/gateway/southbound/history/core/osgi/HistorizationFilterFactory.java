@@ -91,7 +91,17 @@ public class HistorizationFilterFactory {
     @Modified
     void update(Config config, Map<String, Object> rawConfig) {
         ServiceRegistration<HistoryIngestFilter> previous = registration;
-        registration = register(config, rawConfig);
+        try {
+            registration = register(config, rawConfig);
+        } catch (RuntimeException e) {
+            // An invalid configuration must not leave the previous filter registered: a history that
+            // requires this filter would keep recording under a filter that no longer matches it
+            registration = null;
+            if (previous != null) {
+                previous.unregister();
+            }
+            throw e;
+        }
         if (previous != null) {
             previous.unregister();
         }
