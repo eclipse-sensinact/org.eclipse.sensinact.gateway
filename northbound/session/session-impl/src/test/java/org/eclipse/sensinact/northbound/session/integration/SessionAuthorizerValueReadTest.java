@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 
+import org.eclipse.sensinact.core.annotation.verb.ACT;
 import org.eclipse.sensinact.core.authorization.Authorizer;
 import org.eclipse.sensinact.core.authorization.NotPermittedException;
 import org.eclipse.sensinact.core.authorization.PermissionLevel;
@@ -51,6 +52,7 @@ import org.eclipse.sensinact.northbound.security.api.AuthorizationEngine;
 import org.eclipse.sensinact.northbound.security.api.PreAuthorizer;
 import org.eclipse.sensinact.northbound.security.api.PreAuthorizer.PreAuth;
 import org.eclipse.sensinact.northbound.security.api.UserInfo;
+import org.eclipse.sensinact.northbound.session.NotFoundException;
 import org.eclipse.sensinact.northbound.session.ResourceDescription;
 import org.eclipse.sensinact.northbound.session.SensiNactSession;
 import org.eclipse.sensinact.northbound.session.SensiNactSessionManager;
@@ -120,7 +122,7 @@ public class SessionAuthorizerValueReadTest {
             @Override
             protected Promise<Void> call(SensinactDigitalTwin twin, PromiseFactory pf) {
                 for (String name : new String[] { PROVIDER, "CreatedProvider", "NewProvider", "ModelProvider",
-                        "Odd Name 1", "BlankModel" }) {
+                        "Odd Name 1", "BlankModel", ACT_PROVIDER }) {
                     SensinactProvider sp = twin.getProvider(name);
                     if (sp != null) {
                         sp.delete();
@@ -490,6 +492,54 @@ public class SessionAuthorizerValueReadTest {
         assertTrue(updateCalls.get(0).endsWith("/" + READABLE), updateCalls.toString());
     }
 
+    /** The provider of the actions, created after them so that it has them */
+    private static final String ACT_PROVIDER = "ActProvider";
+
+    /** The action the caller may not call */
+    private static final String HIDDEN_ACTION = "hiddenAction";
+
+    public static class Actions {
+        final List<String> calls = new CopyOnWriteArrayList<>();
+
+        @ACT(model = ACT_PROVIDER, service = "svc", resource = "action")
+        public String action() {
+            calls.add("action");
+            return "done";
+        }
+
+        @ACT(model = ACT_PROVIDER, service = "svc", resource = HIDDEN_ACTION)
+        public String hiddenAction() {
+            calls.add(HIDDEN_ACTION);
+            return "done";
+        }
+    }
+
+    @Test
+    void testActOnResource(@InjectService DataUpdate push) throws Exception {
+        final Actions actions = new Actions();
+        final ServiceRegistration<Actions> reg = context.registerService(Actions.class, actions,
+                new Hashtable<>(Map.of("sensiNact.whiteboard.resource", true)));
+        try {
+            GenericDto dto = new GenericDto();
+            dto.provider = ACT_PROVIDER;
+            dto.service = "svc";
+            dto.resource = "value";
+            dto.value = 1;
+            dto.type = Integer.class;
+            push.pushUpdate(dto).getValue();
+
+            assertEquals("done", session().actOnResource(ACT_PROVIDER, "svc", "action", Map.of()));
+            // A denied action is not called
+            assertThrows(NotPermittedException.class,
+                    () -> session().actOnResource(ACT_PROVIDER, "svc", HIDDEN_ACTION, Map.of()));
+            assertEquals(List.of("action"), actions.calls);
+            assertThrows(NotFoundException.class,
+                    () -> session().actOnResource(ACT_PROVIDER, "svc", "nothing", Map.of()));
+        } finally {
+            reg.unregister();
+        }
+    }
+
     private final class Engine implements AuthorizationEngine {
 
         private final PreAuth readPreAuth;
@@ -550,6 +600,9 @@ public class SessionAuthorizerValueReadTest {
                     if (level == PermissionLevel.UPDATE) {
                         updateCalls.add(uri + " " + model + " " + provider + "/" + service + "/" + resource);
                         return !HIDDEN.equals(resource);
+                    }
+                    if (level == PermissionLevel.ACT) {
+                        return !HIDDEN_ACTION.equals(resource);
                     }
                     if (level != PermissionLevel.READ) {
                         return true;
