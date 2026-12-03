@@ -21,9 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.EnumSet;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -54,6 +56,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.opentest4j.AssertionFailedError;
 import org.osgi.framework.BundleContext;
@@ -371,8 +374,37 @@ public class ResourceAccessTest {
         }
     }
 
-    /** An engine that allows everything but ACT: the action can be described, not called */
-    private static final class NoActEngine implements AuthorizationEngine {
+    /** How the engine refuses the guarded action, and the status code expected for it */
+    enum Refusal {
+        /** ACT denied: refused by the query handler */
+        VISIBLE(EnumSet.of(PermissionLevel.ACT), false, 403),
+        /** Every level denied: refused when the action is described, before the query handler */
+        HIDDEN(EnumSet.allOf(PermissionLevel.class), false, 403),
+        /** The engine fails when the action is described */
+        FAILING(EnumSet.noneOf(PermissionLevel.class), true, 500);
+
+        final Set<PermissionLevel> denied;
+        final boolean failing;
+        final int statusCode;
+
+        Refusal(final Set<PermissionLevel> denied, final boolean failing, final int statusCode) {
+            this.denied = denied;
+            this.failing = failing;
+            this.statusCode = statusCode;
+        }
+    }
+
+    /**
+     * An engine that allows every level on every resource, except the denied ones, or that fails on every resource
+     * (resource level only)
+     */
+    private static final class DenyingEngine implements AuthorizationEngine {
+        private final Refusal refusal;
+
+        DenyingEngine(final Refusal refusal) {
+            this.refusal = refusal;
+        }
+
         @Override
         public PreAuthorizer createPreAuthorizer(UserInfo user) {
             return new PreAuthorizer() {
@@ -412,14 +444,21 @@ public class ResourceAccessTest {
                 @Override
                 public boolean hasResourcePermission(PermissionLevel level, String uri, String model, String provider,
                         String service, String resource) {
-                    return level != PermissionLevel.ACT;
+                    if (refusal.failing) {
+                        throw new IllegalStateException("Test engine failure");
+                    }
+                    return !refusal.denied.contains(level);
                 }
             };
         }
     }
 
-    @Test
-    void resourceActDenied(@InjectBundleContext BundleContext context) throws Exception {
+    /**
+     * A refused action answers the JSON error of the query handler, wherever it is refused, and is not run
+     */
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(Refusal.class)
+    void resourceActDenied(Refusal refusal, @InjectBundleContext BundleContext context) throws Exception {
         final GuardedAction action = new GuardedAction();
         final ServiceRegistration<GuardedAction> actionReg = context.registerService(GuardedAction.class, action,
                 new Hashtable<>(Map.of("sensiNact.whiteboard.resource", true)));
@@ -434,18 +473,40 @@ public class ResourceAccessTest {
             final String path = String.join("/", "providers", PROVIDER, "services", SERVICE, "resources", "guarded",
                     "ACT");
 
-            engineReg = context.registerService(AuthorizationEngine.class, new NoActEngine(), new Hashtable<>());
-            // The session manager binds the engine dynamically and expires its sessions: wait for the refusal
+            // The whiteboard registers the action asynchronously: wait until it runs, so that a refusal proves
+            // that a live action was not called
             JsonNode result = null;
             for (int i = 0; i < 50; i++) {
                 result = utils.queryJson(path, List.of(param), JsonNode.class);
-                if (result.path("statusCode").asInt() == 403) {
+                if (result.path("statusCode").asInt() == 200) {
                     break;
                 }
+                Thread.sleep(100);
+            }
+            assertEquals(200, result.path("statusCode").asInt(), result.toString());
+            action.calls.clear();
+
+            engineReg = context.registerService(AuthorizationEngine.class, new DenyingEngine(refusal),
+                    new Hashtable<>());
+            // The session manager binds the engine dynamically and expires its sessions: wait for the refusal
+            for (int i = 0; i < 50; i++) {
+                result = utils.queryJson(path, List.of(param), JsonNode.class);
+                // A 500 of a session expired while the engine was bound is not the expected failure
+                if (result.path("statusCode").asInt() == refusal.statusCode
+                        && (!refusal.failing || "Test engine failure".equals(result.path("error").asText()))) {
+                    break;
+                }
+                // Calls made before the engine is bound are allowed: only those after the refusal count
                 action.calls.clear();
                 Thread.sleep(100);
             }
-            assertEquals(403, result.path("statusCode").asInt(), result.toString());
+            assertEquals(refusal.statusCode, result.path("statusCode").asInt(), result.toString());
+            assertEquals("/" + String.join("/", PROVIDER, SERVICE, "guarded"), result.path("uri").asText(),
+                    result.toString());
+            assertFalse(result.path("error").asText().isEmpty(), result.toString());
+            if (refusal.failing) {
+                assertEquals("Test engine failure", result.path("error").asText(), result.toString());
+            }
             assertTrue(action.calls.isEmpty(), action.calls.toString());
         } finally {
             if (engineReg != null) {
