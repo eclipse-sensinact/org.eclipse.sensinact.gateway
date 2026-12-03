@@ -824,9 +824,9 @@ public class HttpDeviceFactoryTest {
             // Two periodic tasks that fail with a 404: the first without log.errors, the second with it
             final DeviceMappingConfigurationDTO quietMapping = new DeviceMappingConfigurationDTO();
             quietMapping.mapping = Map.of("@provider", "provider");
+            quietMapping.mappingOptions.logErrors = false;
             final DeviceMappingConfigurationDTO verboseMapping = new DeviceMappingConfigurationDTO();
             verboseMapping.mapping = Map.of("@provider", "provider");
-            verboseMapping.mappingOptions.logErrors = true;
             final List<Map<String, Object>> tasks = List.of(
                     Map.of("url", "http://localhost:" + httpPort + "/quiet", "period", 1, "mapping", quietMapping),
                     Map.of("url", "http://localhost:" + httpPort + "/verbose", "period", 1, "mapping",
