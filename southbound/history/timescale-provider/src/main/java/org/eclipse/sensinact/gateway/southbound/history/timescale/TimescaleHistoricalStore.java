@@ -78,6 +78,12 @@ public class TimescaleHistoricalStore {
          */
         String[] exclude_resources() default {};
 
+        /**
+         * @return The names of the history filters that must be registered before
+         *         this history records anything
+         */
+        String[] required_filters() default {};
+
         /** @return the largest page a single range query returns */
         int max_page_size() default 10_000;
     }
@@ -172,6 +178,9 @@ public class TimescaleHistoricalStore {
         properties.put(HistoryStorage.PROP_INCLUDE, config.include_resources());
         if (config.exclude_resources().length > 0) {
             properties.put(HistoryStorage.PROP_EXCLUDE, config.exclude_resources());
+        }
+        if (config.required_filters().length > 0) {
+            properties.put(HistoryStorage.PROP_REQUIRED_FILTERS, config.required_filters());
         }
 
         ServiceRegistration<HistoryStorage> previous;
