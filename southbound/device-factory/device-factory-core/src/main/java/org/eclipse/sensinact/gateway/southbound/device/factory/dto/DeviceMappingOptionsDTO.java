@@ -51,7 +51,7 @@ public class DeviceMappingOptionsDTO {
     public NullAction nullAction = NullAction.UPDATE;
 
     @JsonProperty("log.errors")
-    public boolean logErrors = false;
+    public boolean logErrors = true;
 
     /**
      * Without <code>log.errors</code>: minimum delay in seconds between two logs

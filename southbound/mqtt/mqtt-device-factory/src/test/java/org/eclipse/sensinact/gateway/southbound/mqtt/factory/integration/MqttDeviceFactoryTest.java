@@ -214,6 +214,68 @@ public class MqttDeviceFactoryTest {
     }
 
     /**
+     * Tests handling of records with bad dates
+     */
+    @WithConfiguration(pid = "sensinact.mqtt.device.factory", location = "?", properties = {
+            @Property(key = "name", value = "testDate"),
+            @Property(key = "mqtt.handler.id", value = "handler1"),
+            @Property(key = "mapping", value = "{\n" + "  \"parser\": \"csv\",\n"
+                    + "  \"parser.options\": { \"header\": true },\n" + "  \"mapping\": {\n"
+                    + "    \"@provider\": \"Name\",\n"
+                    + "    \"@latitude\": { \"path\": \"Latitude\", \"type\": \"float\" },\n"
+                    + "    \"@longitude\": { \"path\": \"Longitude\", \"type\": \"float\" },\n"
+                    + "    \"@date\": \"Date\", \"@time\": \"Time\", \n"
+                    + "    \"data/testName\": { \"literal\": \"${context.topic-2}\" },\n"
+                    + "    \"data/value\": { \"path\": \"Value\", \"type\": \"int\" }\n" + "  },\n"
+                    + "  \"mapping.options\": { \"format.date\": \"d.M.y\", \"format.time\": \"H:m\" }\n" + "}"), })
+    @Test
+    void testDate(@InjectService(filter = "(name=testDate)", timeout = 1000) IMqttMessageListener listener) throws Exception {
+        // Register listener
+        session.addListener(List.of("good/*"), (t, e) -> queue.offer(e), null, null, null);
+
+        final BlockingQueue<String> logs = new ArrayBlockingQueue<>(64);
+        final String DEVICE_FACTORY_LOGGER = "org.eclipse.sensinact.gateway.southbound.device.factory.impl.FactoryParserHandler";
+        final Logger logger = (Logger) LoggerFactory.getLogger(DEVICE_FACTORY_LOGGER);
+        final AppenderBase<ILoggingEvent> spy = new AppenderBase<>() {
+            @Override
+            protected void append(final ILoggingEvent event) {
+                logs.offer(event.getFormattedMessage());
+            }
+        };
+        spy.start();
+        logger.addAppender(spy);
+
+        // Providers shouldn't exist yet
+        assertNull(session.describeProvider("good"));
+
+        String csvContent = """
+        Date,Time,Name,Latitude,Longitude,Value
+        2021-10-02,18:17,bad-date,5.6,7.8,12
+        20.10.2021,18h17m00s,bad-time,5.6,7.8,13
+        ,,missing-date,5.6,7.8,14
+        20.10.2021,18:14,good,1.2,3.4,15
+        """;
+        // Send MQTT message on handler 1
+        server.internalPublish(createMessage("sensinact/mqtt/test1/handler", csvContent.getBytes()), MqttClient.generateClientId());
+        // Wait for the provider to appear
+        assertNotNull(queue.poll(1, TimeUnit.SECONDS));
+        assertNull(session.describeProvider("bad-date"));  // record is rejected
+        assertNull(session.describeProvider("bad-time"));  // record is rejected
+        // record 'missing-date' is inserted with the default date 'now'
+        assertEquals(14, session.getResourceTimedValue("missing-date", "data", "value", Integer.class).getValue());
+        assertEquals(Instant.now().toEpochMilli(), session.getResourceTimedValue("missing-date", "data", "value", Integer.class).getTimestamp().toEpochMilli(), 10_000);
+        // record 'good' inserts whatever happended to the previous records
+        assertEquals(15, session.getResourceValue("good", "data", "value", Integer.class));
+
+        // check the invalid records are logged with enough detail
+        assertEquals(2, logs.size(), String.join(" - ", logs));
+        String log = logs.take();
+        assertEquals("MQTT handler 'handler1', topic 'sensinact/mqtt/test1/handler': Error parsing record with parser csv: Text '2021-10-02' could not be parsed at index 4", log);
+        log = logs.take();
+        assertEquals("MQTT handler 'handler1', topic 'sensinact/mqtt/test1/handler': Error parsing record with parser csv: Text '18h17m00s' could not be parsed at index 2", log);
+    }
+
+    /**
      * Tests device registration
      */
     @WithConfiguration(pid = "sensinact.mqtt.device.factory", location = "?", properties = {

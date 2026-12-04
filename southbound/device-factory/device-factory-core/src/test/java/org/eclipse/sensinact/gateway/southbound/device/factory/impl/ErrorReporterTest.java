@@ -50,7 +50,7 @@ public class ErrorReporterTest {
     private static final DeviceMappingOptionsDTO LOGGED = new DeviceMappingOptionsDTO();
 
     static {
-        LOGGED.logErrors = true;
+        QUIET.logErrors = false;
     }
 
     private Logger logger;
@@ -168,6 +168,7 @@ public class ErrorReporterTest {
         final ErrorReporter timed = new ErrorReporter(logger, null, now::get);
         final DeviceMappingOptionsDTO options = new DeviceMappingOptionsDTO();
         options.logErrorsInterval = 60;
+        options.logErrors = false;
 
         assertTrue(timed.count(ErrorReporter.Type.MISSING_VALUE, options), "First error");
         assertFalse(timed.count(ErrorReporter.Type.MISSING_VALUE, options), "Within the interval");
@@ -184,6 +185,7 @@ public class ErrorReporterTest {
         final ErrorReporter timed = new ErrorReporter(logger, null, now::get);
         final DeviceMappingOptionsDTO options = new DeviceMappingOptionsDTO();
         options.logErrorsInterval = 0;
+        options.logErrors = false;
 
         assertTrue(timed.count(ErrorReporter.Type.PAYLOAD, options));
         now.addAndGet(3_600_000);
@@ -198,6 +200,7 @@ public class ErrorReporterTest {
         final ErrorReporter timed = new ErrorReporter(logger, null, now::get);
         final DeviceMappingOptionsDTO options = new DeviceMappingOptionsDTO();
         options.logErrorsInterval = 60;
+        options.logErrors = false;
 
         timed.report(ErrorReporter.Type.RECORD, options, "src", "Error: {}", "first");
         timed.report(ErrorReporter.Type.RECORD, options, "src", "Error: {}", "second");
