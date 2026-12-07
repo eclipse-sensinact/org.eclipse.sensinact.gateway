@@ -205,7 +205,7 @@ public class ResourceSelectorTest {
     }
 
     private boolean testResource(final ResourceSelector selector, final ResourceSnapshot... rc) {
-        final ICriterion criterion = new ResourceSelectorCriterion(selector, false, () -> null);
+        final ICriterion criterion = new ResourceSelectorCriterion(selector, () -> null);
         assertNotNull(criterion, "No criterion returned for: " + selector);
 
         final ResourceValueFilter valueFilter = criterion.getResourceValueFilter();
@@ -257,7 +257,7 @@ public class ResourceSelectorTest {
         ResourceSnapshot rcMatches = makeResource("test", "hello", "foo");
         ResourceSnapshot rcDoesNotMatch = makeResource("test", "bye", "bar");
 
-        ICriterion filter = new ResourceSelectorCriterion(rs, false, () -> null);
+        ICriterion filter = new ResourceSelectorCriterion(rs, () -> null);
         assertNull(filter.getProviderFilter());
         assertTrue(filter.getServiceFilter().test(rcMatches.getService()));
         assertTrue(filter.getResourceFilter().test(rcMatches));
@@ -280,7 +280,7 @@ public class ResourceSelectorTest {
         ResourceSelector rs = makeBasicResourceSelector("foo", null, null, null);
         ResourceSnapshot rc = makeResource("test", "hello", "foo");
 
-        ICriterion filter = new ResourceSelectorCriterion(rs, false, () -> null);
+        ICriterion filter = new ResourceSelectorCriterion(rs, () -> null);
         assertFalse(filter.getProviderFilter().test(rc.getService().getProvider()));
         assertFalse(filter.getServiceFilter().test(rc.getService()));
         assertFalse(filter.getResourceFilter().test(rc));
@@ -296,7 +296,7 @@ public class ResourceSelectorTest {
                 List.of());
         ResourceSnapshot rc = makeResource("test", "hello", "foo");
 
-        ICriterion filter = new ResourceSelectorCriterion(rs, false, () -> null);
+        ICriterion filter = new ResourceSelectorCriterion(rs, () -> null);
         assertFalse(filter.getProviderFilter().test(rc.getService().getProvider()));
         assertFalse(filter.getServiceFilter().test(rc.getService()));
         assertFalse(filter.getResourceFilter().test(rc));
@@ -315,10 +315,10 @@ public class ResourceSelectorTest {
         ResourceSnapshot rc = makeResource("test", "hello", value);
         ResourceSelector rs = makeBasicResourceSelector(null, null, "test", "hello");
         rs = updateValueTest(rs, makeValueSelection(null, null, OperationType.IS_SET));
-        ICriterion filter = new ResourceSelectorCriterion(rs, false, () -> null);
+        ICriterion filter = new ResourceSelectorCriterion(rs, () -> null);
         ResourceSelector rsNeg = makeBasicResourceSelector(null, null, "test", "hello");
         rsNeg = updateValueTest(rs, makeValueSelection(null, null, OperationType.IS_SET, true));
-        ICriterion filterNeg = new ResourceSelectorCriterion(rsNeg, false, () -> null);
+        ICriterion filterNeg = new ResourceSelectorCriterion(rsNeg, () -> null);
 
         // ... value level
         ResourceValueFilter rcPredicate = filter.getResourceValueFilter();
@@ -346,11 +346,11 @@ public class ResourceSelectorTest {
         ResourceSelector rs = makeBasicResourceSelector(null, null, "test", "hello");
         // Test for value
         rs = updateValueTest(rs, makeValueSelection(String.valueOf(value), null, OperationType.EQUALS));
-        ICriterion filter = new ResourceSelectorCriterion(rs, false, () -> null);
+        ICriterion filter = new ResourceSelectorCriterion(rs, () -> null);
         ResourceSelector rsWrong = makeBasicResourceSelector(null, null, "test", "hello");
         // Test for wrong value
         rsWrong = updateValueTest(rs, makeValueSelection("wrong", null, OperationType.EQUALS));
-        ICriterion filterWrong = new ResourceSelectorCriterion(rsWrong, false, () -> null);
+        ICriterion filterWrong = new ResourceSelectorCriterion(rsWrong, () -> null);
 
         // ... value level
         ResourceValueFilter rcPredicate = filter.getResourceValueFilter();
@@ -384,11 +384,11 @@ public class ResourceSelectorTest {
         ResourceSelector rs = makeBasicResourceSelector(null, null, "test", "hello");
         // Test for value
         rs = updateValueTest(rs, makeValueSelection(String.valueOf(value), null, OperationType.EQUALS, true));
-        ICriterion filter = new ResourceSelectorCriterion(rs, false, () -> null);
+        ICriterion filter = new ResourceSelectorCriterion(rs, () -> null);
         ResourceSelector rsWrong = makeBasicResourceSelector(null, null, "test", "hello");
         // Test for wrong value
         rsWrong = updateValueTest(rs, makeValueSelection("wrong", null, OperationType.EQUALS, true));
-        ICriterion filterWrong = new ResourceSelectorCriterion(rsWrong, false, () -> null);
+        ICriterion filterWrong = new ResourceSelectorCriterion(rsWrong, () -> null);
 
         // ... value level
         ResourceValueFilter rcPredicate = filter.getResourceValueFilter();
@@ -421,7 +421,7 @@ public class ResourceSelectorTest {
         ResourceSelector rs = makeBasicResourceSelector(null, null, "test", "hello");
         // Test for null value (should always be false)
         rs = updateValueTest(rs, makeValueSelection(null, null, OperationType.IS_NOT_NULL));
-        ICriterion filter = new ResourceSelectorCriterion(rs, false, () -> null);
+        ICriterion filter = new ResourceSelectorCriterion(rs, () -> null);
 
         // ... value level
         ResourceValueFilter rcPredicate = filter.getResourceValueFilter();
@@ -1032,164 +1032,80 @@ public class ResourceSelectorTest {
     @Nested
     class TopicFilterTests {
 
-        ICriterion makeCriterion(ResourceSelector rs, boolean allowSingleLevelWildcard) {
-            return new ResourceSelectorCriterion(rs, allowSingleLevelWildcard, () -> null);
+        List<String> topics(String model, String provider, String service, String resource) {
+            return new ResourceSelectorCriterion(makeBasicResourceSelector(model, provider, service, resource),
+                    () -> null).dataTopics();
         }
 
         @Test
-        void testNoSingleLevel() {
-            assertEquals(List.of("DATA/a/b/c/d"),
-                    makeCriterion(makeBasicResourceSelector("a", "b", "c", "d"), false).dataTopics());
+        void testExact() {
+            assertEquals(List.of("DATA/a/b/c/d"), topics("a", "b", "c", "d"));
         }
 
         @Test
-        void testSingleLevel() {
-            assertEquals(List.of("DATA/a/b/c/d"),
-                    makeCriterion(makeBasicResourceSelector("a", "b", "c", "d"), true).dataTopics());
+        void testUnknownModel() {
+            assertEquals(List.of("DATA/+/+/+/+"), topics(null, null, null, null));
+            assertEquals(List.of("DATA/+/b/+/+"), topics(null, "b", null, null));
+            assertEquals(List.of("DATA/+/b/c/+"), topics(null, "b", "c", null));
+            assertEquals(List.of("DATA/+/b/c/d"), topics(null, "b", "c", "d"));
+            assertEquals(List.of("DATA/+/b/+/d"), topics(null, "b", null, "d"));
+            assertEquals(List.of("DATA/+/+/c/d"), topics(null, null, "c", "d"));
+            assertEquals(List.of("DATA/+/+/+/d"), topics(null, null, null, "d"));
         }
 
         @Test
-        void testNoSingleLevelNoModel() {
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, null), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", null, null), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", "c", null), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", "c", "d"), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", null, "d"), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, null, "c", "d"), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, "d"), false).dataTopics());
+        void testUnknownProvider() {
+            assertEquals(List.of("DATA/a/+/+/+"), topics("a", null, null, null));
+            assertEquals(List.of("DATA/a/+/c/+"), topics("a", null, "c", null));
+            assertEquals(List.of("DATA/a/+/c/d"), topics("a", null, "c", "d"));
+            assertEquals(List.of("DATA/a/+/+/d"), topics("a", null, null, "d"));
         }
 
         @Test
-        void testSingleLevelNoModel() {
-            assertEquals(List.of("DATA/+/+/+/+"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, null), true).dataTopics());
-            assertEquals(List.of("DATA/+/b/+/+"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", null, null), true).dataTopics());
-            assertEquals(List.of("DATA/+/b/c/+"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", "c", null), true).dataTopics());
-            assertEquals(List.of("DATA/+/b/c/d"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", "c", "d"), true).dataTopics());
-            assertEquals(List.of("DATA/+/b/+/d"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", null, "d"), true).dataTopics());
-            assertEquals(List.of("DATA/+/+/c/d"),
-                    makeCriterion(makeBasicResourceSelector(null, null, "c", "d"), true).dataTopics());
-            assertEquals(List.of("DATA/+/+/+/d"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, "d"), true).dataTopics());
+        void testUnknownService() {
+            assertEquals(List.of("DATA/a/b/+/+"), topics("a", "b", null, null));
+            assertEquals(List.of("DATA/a/b/+/d"), topics("a", "b", null, "d"));
         }
 
         @Test
-        void testNoSingleLevelNoProvider() {
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, null), false).dataTopics());
-            assertEquals(List.of("DATA/a/*"),
-                    makeCriterion(makeBasicResourceSelector("a", null, null, null), false).dataTopics());
-            assertEquals(List.of("DATA/a/*"),
-                    makeCriterion(makeBasicResourceSelector("a", null, "c", null), false).dataTopics());
-            assertEquals(List.of("DATA/a/*"),
-                    makeCriterion(makeBasicResourceSelector("a", null, "c", "d"), false).dataTopics());
-            assertEquals(List.of("DATA/a/*"),
-                    makeCriterion(makeBasicResourceSelector("a", null, null, "d"), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, null, "c", "d"), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, "d"), false).dataTopics());
+        void testUnknownResource() {
+            assertEquals(List.of("DATA/a/b/c/+"), topics("a", "b", "c", null));
+            assertEquals(List.of("DATA/+/+/c/+"), topics(null, null, "c", null));
         }
 
         @Test
-        void testSingleLevelNoProvider() {
-            assertEquals(List.of("DATA/+/+/+/+"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, null), true).dataTopics());
-            assertEquals(List.of("DATA/a/+/+/+"),
-                    makeCriterion(makeBasicResourceSelector("a", null, null, null), true).dataTopics());
-            assertEquals(List.of("DATA/a/+/c/+"),
-                    makeCriterion(makeBasicResourceSelector("a", null, "c", null), true).dataTopics());
-            assertEquals(List.of("DATA/a/+/c/d"),
-                    makeCriterion(makeBasicResourceSelector("a", null, "c", "d"), true).dataTopics());
-            assertEquals(List.of("DATA/a/+/+/d"),
-                    makeCriterion(makeBasicResourceSelector("a", null, null, "d"), true).dataTopics());
-            assertEquals(List.of("DATA/+/+/c/d"),
-                    makeCriterion(makeBasicResourceSelector(null, null, "c", "d"), true).dataTopics());
-            assertEquals(List.of("DATA/+/+/+/d"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, "d"), true).dataTopics());
+        void testNoResourceSelections() {
+            // The whole provider is selected, whatever is known about it
+            assertEquals(List.of("DATA/m/p/+/+"), noResources("m", "p"));
+            assertEquals(List.of("DATA/m/+/+/+"), noResources("m", null));
+            assertEquals(List.of("DATA/+/p/+/+"), noResources(null, "p"));
+            assertEquals(List.of("DATA/+/+/+/+"), noResources(null, null));
+        }
+
+        private List<String> noResources(String model, String provider) {
+            ProviderSelection ps = new ProviderSelection(null, model == null ? null : new Selection(model),
+                    provider == null ? null : new Selection(provider), List.of(), List.of());
+            return new ResourceSelectorCriterion(new ResourceSelector(List.of(ps), List.of()), () -> null)
+                    .dataTopics();
         }
 
         @Test
-        void testNoSingleLevelNoService() {
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, null), false).dataTopics());
-            assertEquals(List.of("DATA/a/*"),
-                    makeCriterion(makeBasicResourceSelector("a", null, null, null), false).dataTopics());
-            assertEquals(List.of("DATA/a/b/*"),
-                    makeCriterion(makeBasicResourceSelector("a", "b", null, null), false).dataTopics());
-            assertEquals(List.of("DATA/a/b/*"),
-                    makeCriterion(makeBasicResourceSelector("a", "b", null, "d"), false).dataTopics());
-            assertEquals(List.of("DATA/a/*"),
-                    makeCriterion(makeBasicResourceSelector("a", null, null, "d"), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", null, "d"), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, "d"), false).dataTopics());
+        void testEscaping() {
+            assertEquals(List.of("DATA/a$002bb/c$002ad/e$0024f/g$0020h"),
+                    topics("a+b", "c*d", "e$f", "g h"));
         }
 
         @Test
-        void testSingleLevelNoService() {
-            assertEquals(List.of("DATA/+/+/+/+"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, null), true).dataTopics());
-            assertEquals(List.of("DATA/a/+/+/+"),
-                    makeCriterion(makeBasicResourceSelector("a", null, null, null), true).dataTopics());
-            assertEquals(List.of("DATA/a/b/+/+"),
-                    makeCriterion(makeBasicResourceSelector("a", "b", null, null), true).dataTopics());
-            assertEquals(List.of("DATA/a/b/+/d"),
-                    makeCriterion(makeBasicResourceSelector("a", "b", null, "d"), true).dataTopics());
-            assertEquals(List.of("DATA/a/+/+/d"),
-                    makeCriterion(makeBasicResourceSelector("a", null, null, "d"), true).dataTopics());
-            assertEquals(List.of("DATA/+/b/+/d"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", null, "d"), true).dataTopics());
-            assertEquals(List.of("DATA/+/+/+/d"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, "d"), true).dataTopics());
-        }
+        void testUnconstrainedCollapsesAndDeduplicates() {
+            ProviderSelection exact = new ProviderSelection(null, new Selection("a"), new Selection("b"),
+                    List.of(new ResourceSelection(new Selection("c"), new Selection("d"), List.of())), List.of());
+            ProviderSelection any = new ProviderSelection(null, null, null,
+                    List.of(new ResourceSelection(null, null, List.of())), List.of());
 
-        @Test
-        void testNoSingleLevelNoResource() {
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, null), false).dataTopics());
-            assertEquals(List.of("DATA/a/*"),
-                    makeCriterion(makeBasicResourceSelector("a", null, null, null), false).dataTopics());
-            assertEquals(List.of("DATA/a/b/*"),
-                    makeCriterion(makeBasicResourceSelector("a", "b", null, null), false).dataTopics());
-            assertEquals(List.of("DATA/a/b/c/*"),
-                    makeCriterion(makeBasicResourceSelector("a", "b", "c", null), false).dataTopics());
-            assertEquals(List.of("DATA/a/*"),
-                    makeCriterion(makeBasicResourceSelector("a", null, "c", null), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", "c", null), false).dataTopics());
-            assertEquals(List.of("DATA/*"),
-                    makeCriterion(makeBasicResourceSelector(null, null, "c", null), false).dataTopics());
-        }
-
-        @Test
-        void testSingleLevelNoResource() {
-            assertEquals(List.of("DATA/+/+/+/+"),
-                    makeCriterion(makeBasicResourceSelector(null, null, null, null), true).dataTopics());
-            assertEquals(List.of("DATA/a/+/+/+"),
-                    makeCriterion(makeBasicResourceSelector("a", null, null, null), true).dataTopics());
-            assertEquals(List.of("DATA/a/b/+/+"),
-                    makeCriterion(makeBasicResourceSelector("a", "b", null, null), true).dataTopics());
-            assertEquals(List.of("DATA/a/b/c/+"),
-                    makeCriterion(makeBasicResourceSelector("a", "b", "c", null), true).dataTopics());
-            assertEquals(List.of("DATA/a/+/c/+"),
-                    makeCriterion(makeBasicResourceSelector("a", null, "c", null), true).dataTopics());
-            assertEquals(List.of("DATA/+/b/c/+"),
-                    makeCriterion(makeBasicResourceSelector(null, "b", "c", null), true).dataTopics());
-            assertEquals(List.of("DATA/+/+/c/+"),
-                    makeCriterion(makeBasicResourceSelector(null, null, "c", null), true).dataTopics());
+            assertEquals(List.of("DATA/a/b/c/d"), new ResourceSelectorCriterion(
+                    new ResourceSelector(List.of(exact, exact), List.of()), () -> null).dataTopics());
+            assertEquals(List.of("DATA/+/+/+/+"), new ResourceSelectorCriterion(
+                    new ResourceSelector(List.of(exact, any), List.of()), () -> null).dataTopics());
         }
     }
 }
