@@ -167,7 +167,7 @@ maven/mavencentral/org.osgi/org.osgi.service.metatype.annotations/1.4.1, Apache-
 maven/mavencentral/org.osgi/org.osgi.service.serviceloader/1.0.0, Apache-1.1 AND Apache-2.0, approved, #17671
 maven/mavencentral/org.osgi/org.osgi.service.servlet/2.0.0, Apache-2.0, approved, #5264
 maven/mavencentral/org.osgi/org.osgi.service.transaction.control/1.0.0, Apache-2.0, approved, technology.osgi-technology
-maven/mavencentral/org.osgi/org.osgi.service.typedevent/1.0.0, Apache-2.0, approved, #4294
+maven/mavencentral/org.osgi/org.osgi.service.typedevent/1.1.0-RC1, Apache-2.0, approved, technology.osgi-technology
 maven/mavencentral/org.osgi/org.osgi.util.converter/1.0.9, Apache-2.0, approved, #7155
 maven/mavencentral/org.osgi/org.osgi.util.function/1.2.0, Apache-2.0, approved, #29269
 maven/mavencentral/org.osgi/org.osgi.util.promise/1.3.0, Apache-2.0, approved, #5266
