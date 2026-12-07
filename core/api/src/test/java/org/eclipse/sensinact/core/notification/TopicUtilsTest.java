@@ -13,6 +13,10 @@
 package org.eclipse.sensinact.core.notification;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -106,5 +110,72 @@ public class TopicUtilsTest {
         assertEquals("a/𐍈/$0024d83d$0024de42/+/c", nestedEscapedTopicFilter);
         assertEquals(escapedTopicFilter, TopicUtils.unescapeTopicFilter(nestedEscapedTopicFilter));
         assertEquals(topicFilter, TopicUtils.unescapeTopicFilter(escapedTopicFilter));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void mergeLifecycleFilters() {
+        assertEquals(List.of("LIFECYCLE/model/*"), TopicUtils.mergeSharedWildcardPrefixes(
+                List.of("LIFECYCLE/model/+", "LIFECYCLE/model/+/service", "LIFECYCLE/model/+/service/resource")));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void mergeMixedWildcards() {
+        assertEquals(List.of("DATA/m/*"),
+                TopicUtils.mergeSharedWildcardPrefixes(List.of("DATA/m/*", "DATA/m/+/s", "DATA/m/+/s/r")));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void distinctPrefixesUnchanged() {
+        List<String> in = List.of("DATA/a/+/s", "DATA/b/+/s", "DATA/c/*");
+        assertEquals(in, TopicUtils.mergeSharedWildcardPrefixes(in));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void exactTopicsUnchanged() {
+        List<String> in = List.of("DATA/a/p/s/r", "DATA/a/p/s/r2", "LIFECYCLE/a/p");
+        assertEquals(in, TopicUtils.mergeSharedWildcardPrefixes(in));
+        // An exact topic does not share a prefix with a wildcard filter
+        assertEquals(List.of("DATA/a/p", "DATA/a/+/s"),
+                TopicUtils.mergeSharedWildcardPrefixes(List.of("DATA/a/p", "DATA/a/+/s")));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void emptyPrefixMergedToMatchAll() {
+        assertEquals(List.of("*"), TopicUtils.mergeSharedWildcardPrefixes(List.of("+/p/s/r", "+/p/s", "DATA/x")));
+        assertEquals(List.of("*"), TopicUtils.mergeSharedWildcardPrefixes(List.of("DATA/x", "*")));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void deduplicationOrderAndNulls() {
+        assertEquals(List.of("B/+/x", "A/*", "C"), TopicUtils.mergeSharedWildcardPrefixes(
+                java.util.Arrays.asList("B/+/x", null, "A/+", "C", "A/+/y", "B/+/x", "C")));
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void matchesAnyFilterSemantics() {
+        assertTrue(TopicUtils.matchesAnyFilter(List.of("a/b/c"), "a/b/c"));
+        assertFalse(TopicUtils.matchesAnyFilter(List.of("a/b/c"), "a/b/d"));
+        // Multi-level wildcard needs one or more trailing segments
+        assertFalse(TopicUtils.matchesAnyFilter(List.of("a/*"), "a"));
+        assertTrue(TopicUtils.matchesAnyFilter(List.of("a/*"), "a/b"));
+        assertTrue(TopicUtils.matchesAnyFilter(List.of("a/*"), "a/b/c"));
+        // Single-level wildcard matches exactly one segment
+        assertFalse(TopicUtils.matchesAnyFilter(List.of("a/+/c"), "a/c"));
+        assertFalse(TopicUtils.matchesAnyFilter(List.of("a/+/c"), "a/x/y/c"));
+        assertTrue(TopicUtils.matchesAnyFilter(List.of("a/+/c"), "a/x/c"));
+        assertFalse(TopicUtils.matchesAnyFilter(List.of("a/+"), "a"));
+        assertFalse(TopicUtils.matchesAnyFilter(List.of("a/+"), "a/b/c"));
+        assertTrue(TopicUtils.matchesAnyFilter(List.of("+/p/s/r"), "m/p/s/r"));
+        // Lone wildcard matches everything, any matching filter is enough
+        assertTrue(TopicUtils.matchesAnyFilter(List.of("*"), "x/y"));
+        assertTrue(TopicUtils.matchesAnyFilter(List.of("x/y", "a/*"), "a/b"));
+        assertFalse(TopicUtils.matchesAnyFilter(List.of(), "a"));
     }
 }

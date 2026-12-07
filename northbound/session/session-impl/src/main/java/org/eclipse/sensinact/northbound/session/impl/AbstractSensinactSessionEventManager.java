@@ -14,6 +14,7 @@ package org.eclipse.sensinact.northbound.session.impl;
 
 import static org.osgi.service.typedevent.TypedEventConstants.TYPED_EVENT_TOPICS;
 
+import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +28,7 @@ import org.eclipse.sensinact.core.notification.ResourceActionNotification;
 import org.eclipse.sensinact.core.notification.ResourceDataNotification;
 import org.eclipse.sensinact.core.notification.ResourceMetaDataNotification;
 import org.eclipse.sensinact.core.notification.ResourceNotification;
+import org.eclipse.sensinact.core.notification.TopicUtils;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.ServiceRegistration;
 import org.osgi.service.typedevent.TypedEventHandler;
@@ -43,6 +45,8 @@ public abstract class AbstractSensinactSessionEventManager
     protected final Authorizer authorizer;
 
     private final List<String> requestedTopics;
+    /** Original filters, only set if the registration was widened by merging */
+    private volatile List<String> preciseFilters;
     private final AtomicInteger state = new AtomicInteger(0);
     private final AtomicReference<ServiceRegistration<?>> registration = new AtomicReference<ServiceRegistration<?>>();
 
@@ -68,8 +72,14 @@ public abstract class AbstractSensinactSessionEventManager
             throw new IllegalArgumentException("No topics are registered");
         }
 
-        List<String> filteredTopics = registeredTopics.stream().filter(Objects::nonNull)
-                .toList();
+        List<String> originalTopics = registeredTopics.stream().filter(Objects::nonNull).distinct().toList();
+        // Temporary workaround for an Aries wildcard bug, see the deprecated method
+        @SuppressWarnings("deprecation")
+        List<String> filteredTopics = TopicUtils.mergeSharedWildcardPrefixes(originalTopics);
+        if (!new HashSet<>(filteredTopics).equals(new HashSet<>(originalTopics))) {
+            // Merging widened the registration: events must be re-checked in notify
+            preciseFilters = originalTopics;
+        }
 
         registration.set(
                 context.registerService(TypedEventHandler.class, this,
@@ -99,6 +109,9 @@ public abstract class AbstractSensinactSessionEventManager
 
     @Override
     public void notify(String topic, ResourceNotification event) {
+        if (!matchesRequestedFilters(topic)) {
+            return;
+        }
         if(event instanceof ResourceDataNotification rdn) {
             notifyData(topic, rdn);
         } else if (event instanceof ResourceMetaDataNotification rmn) {
@@ -110,6 +123,13 @@ public abstract class AbstractSensinactSessionEventManager
         } else {
             LOG.error("Unknown event with data {}", event);
         }
+    }
+
+    // Temporary workaround for an Aries wildcard bug, see the deprecated method
+    @SuppressWarnings("deprecation")
+    private boolean matchesRequestedFilters(String topic) {
+        final List<String> filters = preciseFilters;
+        return filters == null || TopicUtils.matchesAnyFilter(filters, topic);
     }
 
     protected abstract void notifyLifecycle(String topic, LifecycleNotification ln);
