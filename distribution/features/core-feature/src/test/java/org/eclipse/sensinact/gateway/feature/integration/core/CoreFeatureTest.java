@@ -14,15 +14,20 @@ package org.eclipse.sensinact.gateway.feature.integration.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedReader;
 import java.io.StringReader;
+import java.nio.file.Path;
 
 import org.eclipse.sensinact.gateway.feature.utilities.test.ServerProcessHandler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 public class CoreFeatureTest {
 
@@ -70,5 +75,19 @@ public class CoreFeatureTest {
         try (BufferedReader br = new BufferedReader(new StringReader(bundles))) {
             assertEquals(48, br.lines().count());
         }
+
+        checkTypedEventHistoryDisabled();
+    }
+
+    // Not a separate test: a second server boot in the same run is unreliable
+    private void checkTypedEventHistoryDisabled() throws Exception {
+        // The launcher merges the feature configurations into the configuration file
+        JsonNode busConfig = JsonMapper.builder().build()
+                .readTree(Path.of("src/it/resources/config/configuration.json").toFile())
+                .get("org.apache.aries.typedevent.bus");
+
+        assertNotNull(busConfig, "No Typed Event Bus configuration");
+        assertFalse(busConfig.get("event.history.enable.at.start").asBoolean(true),
+                "The Typed Event history should be disabled by default");
     }
 }

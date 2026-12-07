@@ -56,7 +56,23 @@ The gateway launcher includes implementations of the following OSGi specificatio
 
 The `core-feature` provides the core of the sensiNact gateway, and is normally the first feature deployed. This adds the following OSGi specifications
 
-* [Typed Events](https://docs.osgi.org/specification/osgi.cmpn/8.0.0/service.typedevent.html)
+* [Typed Events 1.1](https://osgi.github.io/osgi/cmpn/service.typedevent.html)
 * [Push Streams](https://docs.osgi.org/specification/osgi.cmpn/8.0.0/util.pushstream.html)
 
 Other features can be used to add additional support, such as for the Servlet Whiteboard or the Jakarta RESTful Web Services Whiteboard.
+
+### Typed Event history
+
+The Typed Event Bus keeps a history of recent events for use by the `TypedEventMonitor` service. The gateway does not use that service, so the `core-feature` disables the history to avoid the cost of recording every event.
+
+The history is controlled by the `event.history.enable.at.start` property of the `org.apache.aries.typedevent.bus` configuration. The `core-feature` sets it from the feature variable `typedevent.history.enabled`, whose default is `false`.
+
+To enable the history again, for example because a custom bundle uses `TypedEventMonitor`, set the property to `true` in the `configuration.json` file:
+
+```js
+      "org.apache.aries.typedevent.bus": {
+        "event.history.enable.at.start": true
+      }
+```
+
+Values already present in `configuration.json` take precedence over those of the feature, so this also applies to a gateway that has already been started with the default. Changing the value while the gateway is running restarts the Typed Event Bus. Changing the default of the `typedevent.history.enabled` variable only affects a gateway whose `configuration.json` does not yet contain the property.
