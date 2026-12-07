@@ -360,6 +360,59 @@ public class WebSocketTest {
             }
         }
 
+        @Test
+        void testSubscriptionIgnoresSiblingResource() throws Exception {
+            final GenericDto dto = makeDto("wsTestProviderSubSibling", "svc", "data", 42, Integer.class);
+            final GenericDto sibling = makeDto("wsTestProviderSubSibling", "svc", "other", 21, Integer.class);
+            final BulkGenericDto bulk = new BulkGenericDto();
+            bulk.dtos = List.of(dto, sibling);
+            push.pushUpdate(bulk).getValue();
+
+            final WSHandler handler = new WSHandler();
+            final CountDownLatch barrier = new CountDownLatch(1);
+            final AtomicReference<Session> sessionRef = new AtomicReference<>();
+            handler.onConnect = s -> {
+                sessionRef.set(s);
+                barrier.countDown();
+            };
+            final BlockingQueue<AbstractResultDTO> resultsHolder = new BlockingArrayQueue<>();
+            handler.onMessage = (s, m) -> {
+                try {
+                    resultsHolder.add(mapper.readValue(m, AbstractResultDTO.class));
+                } catch (JacksonException e) {
+                    fail("Error parsing WS response", e);
+                }
+            };
+
+            try (final WSClient client = new WSClient()) {
+                client.ws.connect(handler, wsUri).get();
+                barrier.await(2, TimeUnit.SECONDS);
+
+                final QuerySubscribeDTO querySub = new QuerySubscribeDTO();
+                querySub.uri = new SensinactPath(dto.provider, dto.service, dto.resource);
+                querySub.requestId = String.valueOf(new Random().nextInt());
+                sendDTO(sessionRef.get(), querySub);
+
+                AbstractResultDTO rawResult = resultsHolder.poll(1, TimeUnit.SECONDS);
+                assertNotNull(rawResult, "No result to subscribe");
+                assertEquals(200, rawResult.statusCode, "Subscription failed: " + rawResult);
+
+                // Update the sibling first, then the target resource
+                sibling.value = 22;
+                push.pushUpdate(sibling).getValue();
+                dto.value = -12;
+                push.pushUpdate(dto).getValue();
+
+                rawResult = resultsHolder.poll(1, TimeUnit.SECONDS);
+                assertNotNull(rawResult, "No notification");
+                final ResultResourceNotificationDTO notif = (ResultResourceNotificationDTO) rawResult;
+                assertEquals(dto.resource, notif.notification.resource);
+                assertEquals(dto.value, ((ResourceDataNotificationDTO) notif.notification).newValue);
+
+                assertNull(resultsHolder.poll(1, TimeUnit.SECONDS), "Got a notification for the sibling");
+            }
+        }
+
         private static final String SUBSCRIBE_PROVIDER_1 = "wsTestProviderSubFilter1";
         private static final String SUBSCRIBE_PROVIDER_2 = "wsTestProviderSubFilter2";
 

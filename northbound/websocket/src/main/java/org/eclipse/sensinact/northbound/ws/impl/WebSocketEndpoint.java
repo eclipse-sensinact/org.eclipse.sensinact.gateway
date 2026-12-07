@@ -21,6 +21,7 @@ import java.nio.ByteBuffer;
 import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map.Entry;
 import java.util.Optional;
@@ -48,6 +49,7 @@ import org.eclipse.jetty.websocket.api.annotations.WebSocket;
 import org.eclipse.sensinact.core.notification.LifecycleNotification;
 import org.eclipse.sensinact.core.notification.ResourceDataNotification;
 import org.eclipse.sensinact.core.notification.ResourceNotification;
+import org.eclipse.sensinact.core.notification.TopicUtils;
 import org.eclipse.sensinact.core.snapshot.ICriterion;
 import org.eclipse.sensinact.core.snapshot.ProviderSnapshot;
 import org.eclipse.sensinact.core.snapshot.ResourceSnapshot;
@@ -93,6 +95,8 @@ import tools.jackson.databind.json.JsonMapper;
 public class WebSocketEndpoint {
 
     private static final Logger logger = LoggerFactory.getLogger(WebSocketEndpoint.class);
+
+    private static final String DATA_PREFIX = "DATA/";
 
     /**
      * JSON mapper
@@ -351,11 +355,6 @@ public class WebSocketEndpoint {
             return null;
         }
 
-        // TODO this could be replaced with:
-        //
-        // parsedFilter.dataEventFilter();
-        // parsedFilter.dataTopics();
-
         Predicate<ResourceNotification> predicate = null;
 
         // filters
@@ -511,16 +510,30 @@ public class WebSocketEndpoint {
             CountDownLatch latch, final AtomicReference<String> listenerId,
             BlockingQueue<Entry<AbstractResultNotificationDTO, String>> pending)
             throws StatusException {
-        List<String> topics;
+        final List<String> topics;
+        // Topics are only used to narrow delivery, the predicate does the precise check
+        final boolean escapeTopics;
         final Predicate<ResourceNotification> eventPredicate;
         if (path != null && path.targetsSpecificResource()) {
-            // TODO replace this with single level wildcard
-            topics = List.of("*");
+            topics = List.of(String.join("/", "+",
+                    TopicUtils.escapeTopicPart(query.uri.provider, false),
+                    TopicUtils.escapeTopicPart(query.uri.service, false),
+                    TopicUtils.escapeTopicPart(query.uri.resource, false)));
+            escapeTopics = false;
             eventPredicate = n -> query.uri.provider.equals(n.provider()) && query.uri.service.equals(n.service())
                     && query.uri.resource.equals(n.resource());
         } else {
-            topics = List.of("*");
             eventPredicate = n -> true;
+            final ICriterion parsedFilter = query.filter == null ? null
+                    : queryHandler.parseFilter(query.filter, query.filterLanguage);
+            final List<String> filterTopics = parsedFilter == null ? null : filterTopics(parsedFilter);
+            if (filterTopics == null) {
+                topics = List.of("*");
+                escapeTopics = true;
+            } else {
+                topics = filterTopics;
+                escapeTopics = false;
+            }
         }
 
         final Predicate<ResourceNotification> p;
@@ -553,7 +566,43 @@ public class WebSocketEndpoint {
         final Consumer<LifecycleNotification> cll = handleNotification(p, lifecycleEventFactory,
                 pathFactory, latch, listenerId, pending, "Error notifying WebSocket of life cycle update");
 
-        return userSession.addListener(topics, (topic, evt) -> cld.accept(evt), null, (topic, evt) -> cll.accept(evt), null);
+        return userSession.addListener(topics, escapeTopics, (topic, evt) -> cld.accept(evt), null,
+                (topic, evt) -> cll.accept(evt), null);
+    }
+
+    /**
+     * Derives the (already escaped) listener topics from the data topics of a filter.
+     *
+     * The same topics are used for data and life cycle events. Life cycle events for
+     * providers and services have fewer segments than data events, so each narrowed
+     * topic is accompanied by its shorter prefixes. These never match a data event.
+     *
+     * @return the topics, or null if the filter does not narrow the events
+     */
+    private static List<String> filterTopics(final ICriterion parsedFilter) {
+        final List<String> dataTopics = parsedFilter.dataTopics();
+        if (dataTopics == null || dataTopics.isEmpty()) {
+            return null;
+        }
+        final Set<String> topics = new LinkedHashSet<>();
+        for (final String dataTopic : dataTopics) {
+            if (dataTopic == null || !dataTopic.startsWith(DATA_PREFIX)) {
+                return null;
+            }
+            final String topic = dataTopic.substring(DATA_PREFIX.length());
+            if (topic.equals("*")) {
+                return null;
+            }
+            final String[] parts = topic.split("/");
+            final int last = parts[parts.length - 1].equals("*") ? parts.length - 1 : parts.length;
+            // Model/provider and model/provider/service life cycle topics
+            // (a trailing wildcard may or may not match its parent level)
+            for (int i = 2; i <= Math.min(last, 3); i++) {
+                topics.add(String.join("/", Arrays.copyOf(parts, i)));
+            }
+            topics.add(topic);
+        }
+        return List.copyOf(topics);
     }
 
     private <T> Consumer<T> handleNotification(
