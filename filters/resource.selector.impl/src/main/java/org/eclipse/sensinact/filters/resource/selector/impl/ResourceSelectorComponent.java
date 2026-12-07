@@ -28,7 +28,6 @@ import org.eclipse.sensinact.filters.location.api.LocationMatchFactory;
 import org.eclipse.sensinact.filters.propertytypes.FiltersSupported;
 import org.eclipse.sensinact.filters.resource.selector.api.ResourceSelector;
 import org.eclipse.sensinact.filters.resource.selector.api.ResourceSelectorFilterFactory;
-import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
 import org.osgi.service.component.annotations.ReferenceCardinality;
@@ -44,16 +43,7 @@ import tools.jackson.databind.json.JsonMapper;
 @FiltersSupported(ResourceSelectorFilterFactory.RESOURCE_SELECTOR_FILTER)
 public class ResourceSelectorComponent implements ResourceSelectorFilterFactory, IFilterParser {
 
-    @interface Config {
-        // This is temporary until we can use a released Typed Event
-        // implementation with wildcard support
-        boolean single_level_wildcard_enabled() default false;
-    }
-
     private final JsonMapper mapper = JsonMapper.builder().build();
-
-    @Activate
-    Config config;
 
     private final AtomicReference<LocationMatchFactory> locationMatchFactory =
             new AtomicReference<>();
@@ -69,8 +59,7 @@ public class ResourceSelectorComponent implements ResourceSelectorFilterFactory,
 
     @Override
     public ICriterion parseResourceSelector(ResourceSelector selector) {
-        return new ResourceSelectorCriterion(selector, config.single_level_wildcard_enabled(),
-                locationMatchFactory::get);
+        return new ResourceSelectorCriterion(selector, locationMatchFactory::get);
     }
 
     @Override

@@ -12,7 +12,7 @@
 **********************************************************************/
 package org.eclipse.sensinact.filters.resource.selector.impl;
 
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.locks.Lock;
@@ -48,8 +48,6 @@ public class ResourceSelectorCriterion implements ICriterion {
 
     private final ResourceSelector rs;
 
-    private final boolean allowSingleLevelWildcards;
-
     private final Supplier<LocationMatchFactory> getCurrentMatchFactory;
 
     private final List<ProviderSelectionCriterion> providerSelections;
@@ -73,10 +71,8 @@ public class ResourceSelectorCriterion implements ICriterion {
      */
     private BiPredicate<ProviderSnapshot, GeoJsonObject> locationFilter;
 
-    public ResourceSelectorCriterion(ResourceSelector rs, boolean allowSingleLevelWildcards,
-            Supplier<LocationMatchFactory> lmfSupplier) {
+    public ResourceSelectorCriterion(ResourceSelector rs, Supplier<LocationMatchFactory> lmfSupplier) {
         this.rs = rs;
-        this.allowSingleLevelWildcards = allowSingleLevelWildcards;
         this.getCurrentMatchFactory = lmfSupplier;
 
         this.providerSelections = rs.providers().stream().map(ProviderSelectionCriterion::new).toList();
@@ -225,63 +221,46 @@ public class ResourceSelectorCriterion implements ICriterion {
 
     @Override
     public List<String> dataTopics() {
-        Set<String> found = new HashSet<String>();
+        // Keeps insertion order so that the result is stable
+        Set<String> found = new LinkedHashSet<>();
+        if(providerSelections.isEmpty()) {
+            // Resource selections without a provider selection apply to every provider
+            addResourceTopics(found, "+", "+", additionalResources);
+        }
         for(ProviderSelectionCriterion ps : providerSelections) {
-            Set<String> locallyFound = new HashSet<String>();
-            CharSequence exactModel = TopicUtils.escapeTopicPart(ps.exactModel(), false);
-            CharSequence exactProvider = TopicUtils.escapeTopicPart(ps.exactProvider(), false);
-            if(exactModel == null) {
-                if(allowSingleLevelWildcards) {
-                    exactModel = "+";
-                } else {
-                    // Once we have a root glob there's no need to calculate further
-                    found.add("*");
-                    break;
-                }
-            }
-            if(exactProvider == null) {
-                if(allowSingleLevelWildcards) {
-                    exactProvider = "+";
-                } else {
-                    // Once we have a trailing glob there's no need to continue with resources
-                    found.add(String.format("%s/*", exactModel));
-                    continue;
-                }
-            }
-
-            for(ResourceSelectionCriterion rsc : Stream.concat(ps.getResources().stream(), additionalResources.stream()).toList()) {
-                CharSequence exactService = TopicUtils.escapeTopicPart(rsc.exactService(), false);
-                CharSequence exactResource = TopicUtils.escapeTopicPart(rsc.exactResource(), false);
-                if(exactService == null) {
-                    if(allowSingleLevelWildcards) {
-                        exactService = "+";
-                    } else {
-                        // Once we have a trailing glob there's no need to calculate further for this provider
-                        locallyFound.clear();
-                        locallyFound.add(String.format("%s/%s/*", exactModel, exactProvider));
-                        break;
-                    }
-                }
-                if(exactResource == null) {
-                    if(allowSingleLevelWildcards) {
-                        exactResource = "+";
-                    } else {
-                        exactResource = "*";
-                    }
-                }
-                locallyFound.add(String.format("%s/%s/%s/%s", exactModel, exactProvider, exactService, exactResource));
-            }
-            found.addAll(locallyFound);
-            locallyFound.clear();
+            CharSequence model = topicPart(ps.exactModel());
+            CharSequence provider = topicPart(ps.exactProvider());
+            addResourceTopics(found, model, provider,
+                    Stream.concat(ps.getResources().stream(), additionalResources.stream()).toList());
         }
 
-        if(found.contains("*")) {
-            return List.of("DATA/*");
-        } else if(found.contains("+/+/+/+")) {
-            return List.of("DATA/+/+/+/+");
-        } else {
-            return found.stream().map("DATA/"::concat).toList();
+        if(found.contains(ALL_RESOURCES)) {
+            // One unconstrained selection covers everything else
+            return List.of("DATA/" + ALL_RESOURCES);
         }
+        return found.stream().map("DATA/"::concat).toList();
+    }
+
+    private static final String ALL_RESOURCES = "+/+/+/+";
+
+    private static void addResourceTopics(Set<String> found, CharSequence model, CharSequence provider,
+            List<ResourceSelectionCriterion> resources) {
+        if(resources.isEmpty()) {
+            // Without resource selections the provider is still selected as a whole
+            found.add(String.format("%s/%s/+/+", model, provider));
+            return;
+        }
+        for(ResourceSelectionCriterion rsc : resources) {
+            found.add(String.format("%s/%s/%s/%s", model, provider,
+                    topicPart(rsc.exactService()), topicPart(rsc.exactResource())));
+        }
+    }
+
+    /**
+     * @return the escaped topic segment, or a single level wildcard if the name is not exact
+     */
+    private static CharSequence topicPart(String exactName) {
+        return exactName == null ? "+" : TopicUtils.escapeTopicPart(exactName, false);
     }
 
     @Override
