@@ -23,7 +23,7 @@ import org.osgi.service.typedevent.propertytypes.EventTopics;
  * core and is not associated to a session.
  */
 @Component // The TypedEventHandler interface will automatically be registered as a service
-@EventTopics("DATA/*") // Filter on typed event topics
+@EventTopics("DATA/*") // Multi-level wildcard: all data events (see _03_WildcardNotification for "+")
 public class _01_SimpleNotification implements TypedEventHandler<ResourceDataNotification> {
 
     /**
