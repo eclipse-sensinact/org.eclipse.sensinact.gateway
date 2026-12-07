@@ -379,7 +379,7 @@ public class SensinactSessionSnapshotListener extends AbstractSensinactSessionEv
                     // We are not allowed to see this change, so don't bother checking for an update
                     return;
                 } else {
-                    if(ln.status() == Status.RESOURCE_CREATED) {
+                    if(ln.status() == Status.SERVICE_CREATED) {
                         // A new service may be interesting
                         checkUpdate(m -> containsService(m, ln) ? State.UP_TO_DATE : State.OUTDATED);
                     } else {
