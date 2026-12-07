@@ -13,6 +13,12 @@
 package org.eclipse.sensinact.core.notification;
 
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -178,5 +184,99 @@ public class TopicUtils {
             }
             return unescaped.toString();
         }
+    }
+
+    /**
+     * Merges the wildcard topic filters of one handler that share the same literal
+     * prefix (the text before the first wildcard) into the single filter
+     * {@code <prefix>*}. Filters without a wildcard, and wildcard filters with a
+     * unique prefix, are returned unchanged. If a merged filter is {@code *}, only
+     * {@code *} is returned.
+     * <p>
+     * The Apache Aries Typed Events bus 1.1.0-RC1 keeps a single wildcard selector
+     * per handler and literal prefix, so the other filters of the same handler
+     * sharing that prefix are silently ignored. Merging them avoids losing events.
+     * The result can be wider than the input: callers must still filter events
+     * precisely.
+     *
+     * @param topicFilters the (escaped) topic filters of one handler
+     * @return the filters to register, in a stable order and without duplicates
+     * @deprecated Temporary workaround for a bug in the Typed Events
+     *             implementation. Remove it, and its call sites, once a fixed
+     *             Aries release is used.
+     */
+    @Deprecated
+    public static List<String> mergeSharedWildcardPrefixes(final Collection<String> topicFilters) {
+        final Set<String> distinct = new LinkedHashSet<>();
+        final Map<String, Integer> prefixCounts = new LinkedHashMap<>();
+        for (final String filter : topicFilters) {
+            if (filter != null && distinct.add(filter) && isWildcard(filter)) {
+                prefixCounts.merge(wildcardPrefix(filter), 1, Integer::sum);
+            }
+        }
+
+        final Set<String> result = new LinkedHashSet<>();
+        for (final String filter : distinct) {
+            if (!isWildcard(filter)) {
+                result.add(filter);
+                continue;
+            }
+            final String prefix = wildcardPrefix(filter);
+            result.add(prefixCounts.get(prefix) > 1 ? prefix + "*" : filter);
+        }
+        return result.contains("*") ? List.of("*") : List.copyOf(result);
+    }
+
+    /**
+     * Checks whether a topic matches at least one of the given topic filters, with
+     * the Typed Events 1.1 semantics: {@code +} matches exactly one segment, a
+     * final {@code *} matches one or more trailing segments (so {@code a/*} does
+     * not match {@code a}), a lone {@code *} matches everything, and literal
+     * segments must be equal.
+     * <p>
+     * Used to re-check events delivered through a registration widened by
+     * {@link #mergeSharedWildcardPrefixes(Collection)}.
+     *
+     * @param topicFilters the (escaped) topic filters
+     * @param topic        the (escaped) topic of the event
+     * @return true if at least one filter matches
+     * @deprecated Temporary workaround for a bug in the Typed Events
+     *             implementation. Remove it, and its call sites, once a fixed
+     *             Aries release is used.
+     */
+    @Deprecated
+    public static boolean matchesAnyFilter(final Collection<String> topicFilters, final String topic) {
+        final String[] segments = topic.split("/", -1);
+        for (final String filter : topicFilters) {
+            if (filter != null && matchesFilter(filter.split("/", -1), segments)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesFilter(final String[] filter, final String[] topic) {
+        final boolean multiLevel = filter[filter.length - 1].equals("*");
+        final int fixed = multiLevel ? filter.length - 1 : filter.length;
+        if (multiLevel ? topic.length <= fixed : topic.length != fixed) {
+            return false;
+        }
+        for (int i = 0; i < fixed; i++) {
+            if (!filter[i].equals("+") && !filter[i].equals(topic[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isWildcard(final String filter) {
+        return filter.indexOf('+') >= 0 || filter.endsWith("*");
+    }
+
+    /** Same computation as EventSelector.getInitial() in the Aries bus */
+    private static String wildcardPrefix(final String filter) {
+        final String topic = filter.endsWith("*") ? filter.substring(0, filter.length() - 1) : filter;
+        final int plus = topic.indexOf('+');
+        return plus < 0 ? topic : topic.substring(0, plus);
     }
 }

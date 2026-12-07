@@ -29,6 +29,7 @@ import java.util.stream.Stream;
 import org.eclipse.sensinact.core.command.AbstractTwinCommand;
 import org.eclipse.sensinact.core.command.GatewayThread;
 import org.eclipse.sensinact.core.notification.ResourceDataNotification;
+import org.eclipse.sensinact.core.notification.TopicUtils;
 import org.eclipse.sensinact.core.snapshot.ICriterion;
 import org.eclipse.sensinact.core.twin.SensinactDigitalTwin;
 import org.eclipse.sensinact.core.twin.SensinactProvider;
@@ -448,6 +449,12 @@ public class HistoryStorageManager {
             }
         }
 
+        // Temporary workaround for an Aries wildcard bug, see the deprecated method
+        @SuppressWarnings("deprecation")
+        private String[] registrableTopics(Set<String> topics) {
+            return TopicUtils.mergeSharedWildcardPrefixes(topics).toArray(String[]::new);
+        }
+
         private void registerListener() {
             ServiceRegistration<?> previous = listenerRegistration;
             Set<String> topics = pipeline.topics();
@@ -455,7 +462,7 @@ public class HistoryStorageManager {
             // event type from the handler's generic signature
             listenerRegistration = context.registerService(TypedEventHandler.class,
                     new PipelineEventHandler(pipeline),
-                    new Hashtable<>(Map.of(TYPED_EVENT_TOPICS, topics.toArray(String[]::new))));
+                    new Hashtable<>(Map.of(TYPED_EVENT_TOPICS, registrableTopics(topics))));
             listenerTopics = topics;
             safeUnregister(previous);
         }

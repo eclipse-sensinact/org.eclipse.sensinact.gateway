@@ -36,6 +36,7 @@ import org.eclipse.sensinact.core.metrics.IMetricTimer;
 import org.eclipse.sensinact.core.metrics.IMetricsManager;
 import org.eclipse.sensinact.core.model.SensinactModelManager;
 import org.eclipse.sensinact.core.notification.ResourceDataNotification;
+import org.eclipse.sensinact.core.notification.TopicUtils;
 import org.eclipse.sensinact.core.snapshot.ICriterion;
 import org.eclipse.sensinact.core.snapshot.ProviderSnapshot;
 import org.eclipse.sensinact.core.snapshot.ResourceSnapshot;
@@ -99,8 +100,10 @@ public class RuleProcessor implements TypedEventHandler<ResourceDataNotification
         this.eventRejection = metrics.getMeter(sanitizedMetricPrefix + ".rejection");
         this.timerName = sanitizedMetricPrefix + ".execution";
 
+        // Temporary workaround for an Aries wildcard bug, see the deprecated method
+        @SuppressWarnings("deprecation")
         List<String> dataTopics = Optional.ofNullable(criterion.dataTopics())
-                .map(l -> l.stream().filter(Objects::nonNull).toList())
+                .map(TopicUtils::mergeSharedWildcardPrefixes)
                 .orElse(null);
 
         reg = context.registerService(TypedEventHandler.class, this,
