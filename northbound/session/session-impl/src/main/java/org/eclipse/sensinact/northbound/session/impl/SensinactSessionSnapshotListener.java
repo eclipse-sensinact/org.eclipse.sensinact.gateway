@@ -18,8 +18,9 @@ import static java.util.stream.Collectors.toUnmodifiableSet;
 import static org.eclipse.sensinact.core.authorization.PermissionLevel.DESCRIBE;
 import static org.eclipse.sensinact.core.authorization.PermissionLevel.READ;
 
+import java.util.Arrays;
 import java.util.Deque;
-import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -31,7 +32,6 @@ import java.util.concurrent.Semaphore;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import org.eclipse.sensinact.core.authorization.Authorizer;
@@ -118,7 +118,7 @@ public class SensinactSessionSnapshotListener extends AbstractSensinactSessionEv
         Stream<String> dataAndMetadata = dataTopics.stream()
                 .flatMap(s -> Stream.of(s, metadataTopic(s)));
 
-        return Stream.concat(dataAndMetadata, lifecycleTopics(dataTopics))
+        return Stream.concat(dataAndMetadata, lifecycleTopics(dataTopics).stream())
                 .toList();
     }
 
@@ -127,45 +127,45 @@ public class SensinactSessionSnapshotListener extends AbstractSensinactSessionEv
     }
 
     /**
-     * We assume that we're interested in all lifecycle events for
-     * all providers that are referenced
-     * @param dataTopics
-     * @return
+     * Derive the lifecycle topics needed to track every provider, service and
+     * resource that a data topic can refer to. Provider events use
+     * LIFECYCLE/m/p, service events LIFECYCLE/m/p/s and resource events
+     * LIFECYCLE/m/p/s/r. A trailing "*" is multi-level and does not match its
+     * parent topic, so the parent is subscribed explicitly.
+     *
+     * @param dataTopics the DATA topics of the subscription
+     * @return the lifecycle topics, without duplicates
      */
-    private Stream<String> lifecycleTopics(List<String> dataTopics) {
-        Map<String, Set<String>> modelsAndProviders = new HashMap<>();
-        boolean fullWildcard = false;
-        for(String dataTopic : dataTopics) {
+    static Set<String> lifecycleTopics(List<String> dataTopics) {
+        Set<String> topics = new LinkedHashSet<>();
+        for (String dataTopic : dataTopics) {
             String[] split = dataTopic.split("/");
-            if(split.length < 2) {
-                LOG.warn("Unexpected data topic format {}", dataTopic);
-            } else if (split.length == 2) {
-                if("*".equals(split[1])) {
-                    fullWildcard = true;
+            // split[0] is DATA, the remainder are the segments
+            int count = split.length - 1;
+            if (count >= 1 && "*".equals(split[1])) {
+                return new LinkedHashSet<>(List.of("LIFECYCLE/*"));
+            }
+            int star = -1;
+            for (int i = 1; i <= count; i++) {
+                if ("*".equals(split[i])) {
+                    star = i - 1;
                     break;
                 }
-            } else {
-                modelsAndProviders.merge(split[1], Set.of(split[2]),
-                        (a,b) -> Stream.concat(a.stream(), b.stream()).collect(Collectors.toSet()));
+            }
+            if (star < 0 && count < 2) {
+                LOG.warn("Unexpected data topic format {}", dataTopic);
+                continue;
+            }
+            // Number of literal or "+" segments before any "*"
+            int fixed = star < 0 ? Math.min(count, 4) : star;
+            for (int len = 2; len <= fixed; len++) {
+                topics.add("LIFECYCLE/" + String.join("/", Arrays.copyOfRange(split, 1, len + 1)));
+            }
+            if (star >= 0) {
+                topics.add("LIFECYCLE/" + String.join("/", Arrays.copyOfRange(split, 1, star + 1)) + "/*");
             }
         }
-
-        if(fullWildcard) {
-            return Stream.of("LIFECYCLE/*");
-        }
-
-        Function<Entry<String, Set<String>>, Stream<String>> mapper = e -> {
-            String model = e.getKey();
-            Set<String> providers = e.getValue();
-            if(providers.contains("*")) {
-                return Stream.of(String.format("LIFECYCLE/%s/*", model));
-            } else {
-                return providers.stream().map(p -> String.format("LIFECYCLE/%s/%s/*", model, p));
-            }
-        };
-
-        return modelsAndProviders.entrySet().stream()
-                .flatMap(mapper);
+        return topics;
     }
 
     private void checkUpdate(Function<Map<String, ProviderSnapshot>, State> check) {
