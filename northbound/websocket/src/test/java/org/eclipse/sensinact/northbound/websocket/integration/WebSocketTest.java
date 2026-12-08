@@ -29,6 +29,7 @@ import java.util.Random;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.eclipse.jetty.util.BlockingArrayQueue;
@@ -568,6 +569,90 @@ public class WebSocketTest {
 
                 // Wait of a notification
                 assertNull(resultsHolder.poll(1, TimeUnit.SECONDS), "Got a notification");
+            }
+        }
+
+        /**
+         * A client that stops reading must not delay the notifications of another
+         * client, and is disconnected once too many messages wait for it
+         */
+        @Test
+        void testStalledClientDoesNotDelayOtherSubscribers() throws Exception {
+            // Enough data to fill the socket buffers and the outbound queue of the stalled client
+            final int nbUpdates = 800;
+            final String largeValue = "x".repeat(25_000);
+
+            final GenericDto dto = makeDto("wsTestProviderStalled", "svc", "data", "initial", String.class);
+            push.pushUpdate(dto).getValue();
+            final SensinactPath path = new SensinactPath(dto.provider, dto.service, dto.resource);
+
+            // The stalled client blocks its reading thread on its first notification
+            final CountDownLatch stalled = new CountDownLatch(1);
+            final CountDownLatch release = new CountDownLatch(1);
+            final CountDownLatch stalledClosed = new CountDownLatch(1);
+            final AtomicBoolean blockedOnce = new AtomicBoolean();
+            final BlockingQueue<AbstractResultDTO> stalledResults = new BlockingArrayQueue<>();
+            final WSHandler stalledHandler = new WSHandler();
+            stalledHandler.onMessage = (s, m) -> {
+                final AbstractResultDTO result = mapper.readValue(m, AbstractResultDTO.class);
+                stalledResults.add(result);
+                if (result instanceof ResultResourceNotificationDTO && blockedOnce.compareAndSet(false, true)) {
+                    stalled.countDown();
+                    try {
+                        release.await(2, TimeUnit.MINUTES);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            };
+            stalledHandler.onClose = (s, c) -> stalledClosed.countDown();
+            stalledHandler.onError = (s, t) -> stalledClosed.countDown();
+
+            final BlockingQueue<AbstractResultDTO> healthyResults = new BlockingArrayQueue<>();
+            final WSHandler healthyHandler = new WSHandler();
+            healthyHandler.onMessage = (s, m) -> healthyResults.add(mapper.readValue(m, AbstractResultDTO.class));
+
+            try (WSClient stalledClient = new WSClient(); WSClient healthyClient = new WSClient()) {
+                stalledClient.ws.setMaxTextMessageSize(1024 * 1024);
+                healthyClient.ws.setMaxTextMessageSize(1024 * 1024);
+
+                final Session stalledSession = stalledClient.ws.connect(stalledHandler, wsUri).get(5,
+                        TimeUnit.SECONDS);
+                final Session healthySession = healthyClient.ws.connect(healthyHandler, wsUri).get(5,
+                        TimeUnit.SECONDS);
+
+                final QuerySubscribeDTO querySub = new QuerySubscribeDTO();
+                querySub.uri = path;
+                sendDTO(stalledSession, querySub);
+                assertInstanceOf(ResultSubscribeDTO.class, stalledResults.poll(2, TimeUnit.SECONDS));
+                sendDTO(healthySession, querySub);
+                assertInstanceOf(ResultSubscribeDTO.class, healthyResults.poll(2, TimeUnit.SECONDS));
+
+                // Stall the first client
+                dto.value = largeValue + 0;
+                push.pushUpdate(dto).getValue();
+                assertTrue(stalled.await(5, TimeUnit.SECONDS), "The stalled client did not get a notification");
+
+                // The healthy client keeps getting its notifications, in order. Updates are
+                // paced on it, so that only the stalled client falls behind.
+                for (int i = 0; i < nbUpdates; i++) {
+                    if (i > 0) {
+                        dto.value = largeValue + i;
+                        push.pushUpdate(dto).getValue();
+                    }
+                    final AbstractResultDTO rawResult = healthyResults.poll(5, TimeUnit.SECONDS);
+                    assertNotNull(rawResult, "Missing notification " + i);
+                    final ResultResourceNotificationDTO notif = assertInstanceOf(
+                            ResultResourceNotificationDTO.class, rawResult);
+                    assertEquals(largeValue + i, ((ResourceDataNotificationDTO) notif.notification).newValue);
+                }
+
+                // The stalled client was disconnected
+                release.countDown();
+                assertTrue(stalledClosed.await(10, TimeUnit.SECONDS), "The stalled client was not disconnected");
+                assertTrue(stalledResults.size() < nbUpdates, "The stalled client got every notification");
+            } finally {
+                release.countDown();
             }
         }
     }
