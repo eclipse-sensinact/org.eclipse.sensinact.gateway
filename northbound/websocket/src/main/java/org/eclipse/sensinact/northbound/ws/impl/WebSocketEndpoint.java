@@ -276,6 +276,8 @@ public class WebSocketEndpoint {
     @OnWebSocketClose
     public void onClose(final Session session, int statusCode, final String reason) {
         logger.debug("WebSocket closing - {} ({}: {})", session, statusCode, reason);
+        // Drop the unsent messages even if the pool no longer knows this endpoint
+        release();
         pool.deleteSocketEndpoint(this);
 
         userSession.expire();

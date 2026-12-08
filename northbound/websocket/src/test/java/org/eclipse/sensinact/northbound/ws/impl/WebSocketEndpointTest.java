@@ -126,6 +126,41 @@ class WebSocketEndpointTest {
     }
 
     /**
+     * A closed connection drops its unsent messages, even when the pool does not
+     * close the endpoint
+     */
+    @Test
+    void closeDropsUnsentMessages() {
+        final SensiNactSession userSession = mock(SensiNactSession.class);
+        when(userSession.getSessionId()).thenReturn("test");
+        final List<String> written = new CopyOnWriteArrayList<>();
+        final List<WriteCallback> inProgress = new CopyOnWriteArrayList<>();
+        // Writes complete only when the test says so
+        final RemoteEndpoint remote = mock(RemoteEndpoint.class);
+        doAnswer(i -> {
+            written.add(i.getArgument(0));
+            inProgress.add(i.getArgument(1));
+            return null;
+        }).when(remote).sendString(anyString(), any(WriteCallback.class));
+        final Session session = mock(Session.class);
+        when(session.getRemote()).thenReturn(remote);
+        when(session.isOpen()).thenReturn(true);
+
+        // The mocked pool does not call close()
+        final WebSocketEndpoint endpoint = new WebSocketEndpoint(mock(WebSocketCreator.class), userSession,
+                mock(IQueryHandler.class));
+        endpoint.open(session);
+        // Each invalid query queues an error response: one in progress, one waiting
+        endpoint.onMessage(session, "not a query");
+        endpoint.onMessage(session, "not a query");
+        assertEquals(1, written.size());
+
+        endpoint.onClose(session, 1006, "gone");
+        inProgress.get(0).writeFailed(new Exception("connection lost"));
+        assertEquals(1, written.size());
+    }
+
+    /**
      * Waits until the thread blocks on a monitor, or ends because nothing
      * stopped it
      */

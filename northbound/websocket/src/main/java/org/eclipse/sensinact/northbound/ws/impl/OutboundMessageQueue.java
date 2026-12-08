@@ -14,6 +14,7 @@ package org.eclipse.sensinact.northbound.ws.impl;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -160,6 +161,8 @@ final class OutboundMessageQueue {
 
         private final AtomicInteger state = new AtomicInteger(PENDING);
 
+        private final AtomicBoolean done = new AtomicBoolean();
+
         SendCallback(final Message message) {
             this.message = message;
         }
@@ -175,9 +178,18 @@ final class OutboundMessageQueue {
         }
 
         private void complete(final Throwable failure) {
-            if (failure != null && !isClosed()) {
-                // Failures after close() come from the connection being shut down on purpose
-                message.onFailure().accept(failure);
+            if (!done.compareAndSet(false, true)) {
+                // A write that called back then threw: a second drain would break the order
+                return;
+            }
+            if (failure != null) {
+                if (!message.session().isOpen()) {
+                    // The connection is gone: every waiting message would fail the same way
+                    close();
+                } else if (!isClosed()) {
+                    // Failures after close() come from the connection being shut down on purpose
+                    message.onFailure().accept(failure);
+                }
             }
             if (!state.compareAndSet(PENDING, COMPLETED)) {
                 // The sending thread has left drain(): resume here

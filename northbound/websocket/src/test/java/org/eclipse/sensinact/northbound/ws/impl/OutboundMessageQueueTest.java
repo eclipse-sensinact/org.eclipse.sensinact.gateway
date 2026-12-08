@@ -146,6 +146,46 @@ class OutboundMessageQueueTest {
             inProgress.get(1).writeFailed(new Exception("second"));
             assertEquals(1, failures.size());
         }
+
+        @Test
+        void failureOnLostConnectionDropsWaitingMessages() {
+            final OutboundMessageQueue queue = new OutboundMessageQueue(10, 1000);
+            final List<Throwable> failures = new ArrayList<>();
+            for (int i = 0; i < 3; i++) {
+                queue.offer(session, "m" + i, failures::add);
+            }
+
+            when(session.isOpen()).thenReturn(false);
+            inProgress.get(0).writeFailed(new Exception("connection lost"));
+
+            assertEquals(List.of("m0"), written);
+            assertEquals(List.of(), failures);
+            assertEquals(OfferResult.CLOSED, queue.offer(session, "m3", failures::add));
+        }
+
+        @Test
+        void writeCallingBackThenThrowingCompletesOnce() {
+            final RemoteEndpoint remote = mock(RemoteEndpoint.class);
+            doAnswer(i -> {
+                final String payload = i.getArgument(0);
+                written.add(payload);
+                i.<WriteCallback>getArgument(1).writeSuccess();
+                if (payload.equals("m0")) {
+                    throw new IllegalStateException("after the callback");
+                }
+                return null;
+            }).when(remote).sendString(anyString(), any(WriteCallback.class));
+            when(session.getRemote()).thenReturn(remote);
+
+            final OutboundMessageQueue queue = new OutboundMessageQueue(10, 1000);
+            final List<Throwable> failures = new ArrayList<>();
+            for (int i = 0; i < 3; i++) {
+                queue.offer(session, "m" + i, failures::add);
+            }
+
+            assertEquals(List.of("m0", "m1", "m2"), written);
+            assertEquals(List.of(), failures);
+        }
     }
 
     @Nested
