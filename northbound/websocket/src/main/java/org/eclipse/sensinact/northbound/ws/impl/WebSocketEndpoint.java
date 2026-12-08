@@ -19,6 +19,7 @@ import static org.eclipse.sensinact.northbound.query.dto.query.QuerySnapshotDTO.
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.AbstractMap.SimpleImmutableEntry;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -26,11 +27,7 @@ import java.util.List;
 import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
@@ -77,6 +74,7 @@ import org.eclipse.sensinact.northbound.query.dto.result.ResultUnsubscribeDTO;
 import org.eclipse.sensinact.northbound.query.dto.result.SnapshotProviderDTO;
 import org.eclipse.sensinact.northbound.session.SensiNactSession;
 import org.eclipse.sensinact.northbound.session.SnapshotUpdate;
+import org.eclipse.sensinact.northbound.ws.impl.OutboundMessageQueue.OfferResult;
 import org.osgi.util.promise.Deferred;
 import org.osgi.util.promise.Promise;
 import org.osgi.util.promise.PromiseFactory;
@@ -97,6 +95,18 @@ public class WebSocketEndpoint {
     private static final Logger logger = LoggerFactory.getLogger(WebSocketEndpoint.class);
 
     private static final String DATA_PREFIX = "DATA/";
+
+    /**
+     * Default maximum number of messages waiting to be sent to a client before it
+     * is disconnected
+     */
+    static final int DEFAULT_MAX_QUEUED_MESSAGES = 10_000;
+
+    /**
+     * Default maximum number of characters waiting to be sent to a client before
+     * it is disconnected
+     */
+    static final long DEFAULT_MAX_QUEUED_CHARACTERS = 8L * 1024 * 1024;
 
     /**
      * JSON mapper
@@ -140,15 +150,52 @@ public class WebSocketEndpoint {
     private final byte[] pingPayload = "liveness-check".getBytes();
 
     /**
+     * Messages waiting to be sent to the client, so that event delivery never
+     * waits for the network
+     */
+    private final OutboundMessageQueue outbound;
+
+    /**
+     * Maximum number of messages waiting to be sent before the client is
+     * disconnected
+     */
+    private final int maxQueuedMessages;
+
+    /**
+     * Maximum number of characters waiting to be sent before the client is
+     * disconnected
+     */
+    private final long maxQueuedCharacters;
+
+    /**
+     * Creates an endpoint with the default outbound queue limits
+     *
      * @param pool             WebSocket connections pool
      * @param sensiNactSession User session manager
      * @param queryHandler     Query handler
      */
     public WebSocketEndpoint(final WebSocketCreator pool, final SensiNactSession sensiNactSession,
             final IQueryHandler queryHandler) {
+        this(pool, sensiNactSession, queryHandler, DEFAULT_MAX_QUEUED_MESSAGES, DEFAULT_MAX_QUEUED_CHARACTERS);
+    }
+
+    /**
+     * @param pool                WebSocket connections pool
+     * @param sensiNactSession    User session manager
+     * @param queryHandler        Query handler
+     * @param maxQueuedMessages   Maximum number of messages waiting to be sent
+     *                            before the client is disconnected
+     * @param maxQueuedCharacters Maximum number of characters waiting to be sent
+     *                            before the client is disconnected
+     */
+    public WebSocketEndpoint(final WebSocketCreator pool, final SensiNactSession sensiNactSession,
+            final IQueryHandler queryHandler, final int maxQueuedMessages, final long maxQueuedCharacters) {
         this.pool = pool;
         this.userSession = sensiNactSession;
         this.queryHandler = queryHandler;
+        this.maxQueuedMessages = maxQueuedMessages;
+        this.maxQueuedCharacters = maxQueuedCharacters;
+        this.outbound = new OutboundMessageQueue(maxQueuedMessages, maxQueuedCharacters);
     }
 
     /**
@@ -161,11 +208,49 @@ public class WebSocketEndpoint {
     /**
      * Explicit WebSocket closure
      */
-    public synchronized void close() {
-        Session ws = wsSession.getAndSet(null);
-        if (ws == null) {
-            return;
+    public void close() {
+        final Session ws = release();
+        if (ws != null && ws.isOpen()) {
+            // Close websocket session
+            try {
+                ws.close();
+            } catch (Throwable t) {
+                logger.error("Error closing WebSocket: {}", t.getMessage(), t);
+            }
         }
+    }
+
+    /**
+     * Disconnects a client that does not read its messages fast enough. The
+     * connection is aborted rather than closed, as a close frame would wait
+     * behind the unread messages.
+     */
+    private void disconnectSlowClient(final Session ws) {
+        logger.warn(
+                "WebSocket client {} of session {} has more than {} messages or {} characters waiting to be sent. Disconnecting it.",
+                ws.getRemoteAddress(), getSessionId(), maxQueuedMessages, maxQueuedCharacters);
+        if (release() != null) {
+            try {
+                ws.disconnect();
+            } catch (Throwable t) {
+                logger.error("Error disconnecting WebSocket: {}", t.getMessage(), t);
+            }
+        }
+    }
+
+    /**
+     * Releases the subscriptions and the user session
+     *
+     * @return the WebSocket session, or null if it was already released
+     */
+    private synchronized Session release() {
+        final Session ws = wsSession.getAndSet(null);
+        if (ws == null) {
+            return null;
+        }
+
+        // Drop the messages not sent yet
+        outbound.close();
 
         // Disable activity checking
         activityCheckInProgress.set(null);
@@ -178,16 +263,8 @@ public class WebSocketEndpoint {
         }
         subscriptions.clear();
 
-        if (ws.isOpen()) {
-            // Close websocket session
-            try {
-                ws.close();
-            } catch (Throwable t) {
-                logger.error("Error closing WebSocket: {}", t.getMessage(), t);
-            }
-        }
-
         userSession.expire();
+        return ws;
     }
 
     @OnWebSocketConnect
@@ -422,9 +499,7 @@ public class WebSocketEndpoint {
      */
     private void handleSubscribe(String requestId, final QuerySubscribeDTO query) throws Exception {
         final SensinactPath path = query.uri;
-        CountDownLatch latch = new CountDownLatch(1);
-        final AtomicReference<String> listenerId = new AtomicReference<>();
-        final BlockingQueue<Entry<AbstractResultNotificationDTO, String>> queuedNotifications = new LinkedBlockingQueue<>();
+        final PendingSubscription subscription = new PendingSubscription();
 
         final ResultSubscribeDTO result = new ResultSubscribeDTO();
         if(path != null) {
@@ -433,10 +508,10 @@ public class WebSocketEndpoint {
 
         String id = switch(query.subscriptionType == null ? SubscriptionType.EVENTS : query.subscriptionType) {
         case SNAPSHOTS:
-            yield handleSnapshotSubscription(query, path, latch, listenerId, queuedNotifications);
+            yield handleSnapshotSubscription(query, path, subscription);
         case EVENTS:
         default:
-            yield handleEventSubscription(query, path, latch, listenerId, queuedNotifications);
+            yield handleEventSubscription(query, path, subscription);
         };
         if(id == null) {
             // The error will already have been sent
@@ -454,29 +529,27 @@ public class WebSocketEndpoint {
             if (ws == null || !ws.isOpen()) {
                 subscriptions.remove(id);
                 userSession.removeListener(id);
-            } else {
-                sendResult(ws, result);
+                return;
             }
-            // Now tell the listener the id and dequeue any pending work
-            listenerId.set(id);
-            Entry<AbstractResultNotificationDTO, String> toSend;
-            while((toSend = queuedNotifications.poll(5, TimeUnit.MILLISECONDS)) != null) {
-                sendNotification(ws, id, toSend.getKey(), toSend.getValue());
+            sendResult(ws, result);
+            // Now tell the listener the id and send the notifications received so far,
+            // after the response and before any later notification
+            synchronized (subscription) {
+                subscription.id = id;
+                for (final Entry<AbstractResultNotificationDTO, String> toSend : subscription.pending) {
+                    sendNotification(ws, id, toSend.getKey(), toSend.getValue());
+                }
+                subscription.pending.clear();
             }
         } catch (Exception e) {
             subscriptions.remove(id);
             userSession.removeListener(id);
-
-            // Don't release the latch so any pending notifications time out
             throw e;
         }
-
-        // Release the listeners
-        latch.countDown();
     }
 
-    private String handleSnapshotSubscription(QuerySubscribeDTO query, SensinactPath path, CountDownLatch latch,
-            AtomicReference<String> listenerId, BlockingQueue<Entry<AbstractResultNotificationDTO, String>> pending) throws StatusException {
+    private String handleSnapshotSubscription(QuerySubscribeDTO query, SensinactPath path,
+            PendingSubscription subscription) throws StatusException {
         if(query.filter == null || query.filter.isBlank()) {
             sendError(wsSession.get(), path, 400, "A filter is required for snapshot subscriptions");
             return null;
@@ -500,16 +573,14 @@ public class WebSocketEndpoint {
             return dto;
         };
 
-        Consumer<SnapshotUpdate> handler = handleNotification(null, eventFactory, x -> null, latch,
-                listenerId, pending, "Error notifying WebSocket of snapshot update");
+        Consumer<SnapshotUpdate> handler = handleNotification(null, eventFactory, x -> null, subscription,
+                "Error notifying WebSocket of snapshot update");
 
         return userSession.subscribe(filter, handler);
     }
 
     private String handleEventSubscription(final QuerySubscribeDTO query, final SensinactPath path,
-            CountDownLatch latch, final AtomicReference<String> listenerId,
-            BlockingQueue<Entry<AbstractResultNotificationDTO, String>> pending)
-            throws StatusException {
+            final PendingSubscription subscription) throws StatusException {
         final List<String> topics;
         // Topics are only used to narrow delivery, the predicate does the precise check
         final boolean escapeTopics;
@@ -556,7 +627,7 @@ public class WebSocketEndpoint {
             return dto;
         };
         final Consumer<ResourceDataNotification> cld = handleNotification(p, dataEventFactory, pathFactory,
-                latch, listenerId, pending, "Error notifying WebSocket of a data update");
+                subscription, "Error notifying WebSocket of a data update");
 
         Function<LifecycleNotification, ResultResourceNotificationDTO> lifecycleEventFactory = evt -> {
             ResultResourceNotificationDTO dto = new ResultResourceNotificationDTO();
@@ -564,7 +635,7 @@ public class WebSocketEndpoint {
             return dto;
         };
         final Consumer<LifecycleNotification> cll = handleNotification(p, lifecycleEventFactory,
-                pathFactory, latch, listenerId, pending, "Error notifying WebSocket of life cycle update");
+                pathFactory, subscription, "Error notifying WebSocket of life cycle update");
 
         return userSession.addListener(topics, escapeTopics, (topic, evt) -> cld.accept(evt), null,
                 (topic, evt) -> cll.accept(evt), null);
@@ -605,31 +676,48 @@ public class WebSocketEndpoint {
         return List.copyOf(topics);
     }
 
+    /**
+     * Subscription state shared between the subscribing thread and the event
+     * delivery thread, guarded by its own monitor
+     */
+    private static final class PendingSubscription {
+
+        /**
+         * Subscription ID, null until the subscription response is queued
+         */
+        String id;
+
+        /**
+         * Notifications received before the subscription response was queued
+         */
+        final List<Entry<AbstractResultNotificationDTO, String>> pending = new ArrayList<>();
+    }
+
     private <T> Consumer<T> handleNotification(
             Predicate<? super T> filter, Function<? super T, ? extends AbstractResultNotificationDTO> notificationFactory,
-            Function<? super T, String> pathFactory, CountDownLatch latch, AtomicReference<String> listenerId,
-            BlockingQueue<Entry<AbstractResultNotificationDTO, String>> pending, String failureMessage) {
+            Function<? super T, String> pathFactory, PendingSubscription subscription, String failureMessage) {
+        // Runs on the event delivery thread: never wait for the network or another thread here
         return evt -> {
             try {
                 Session ws = wsSession.get();
                 if (ws == null || !ws.isOpen()) {
                     logger.warn("Detected closed WebSocket. Stop listening");
-                    userSession.removeListener(listenerId.get());
+                    final String id;
+                    synchronized (subscription) {
+                        id = subscription.id;
+                    }
+                    if (id != null) {
+                        userSession.removeListener(id);
+                    }
                 } else if (filter == null || filter.test(evt)) {
                     AbstractResultNotificationDTO dto = notificationFactory.apply(evt);
-                    String id = listenerId.get();
-                    // No id set until the id notification is sent. If this isn't
-                    // sent yet then don't block
-                    if(id == null) {
-                        pending.offer(new SimpleImmutableEntry<>(dto, pathFactory.apply(evt)));
-                    } else if (checkLatch(latch)) {
-                        Entry<AbstractResultNotificationDTO, String> stillQueued; ;
-                        while((stillQueued = pending.poll()) != null) {
-                            sendNotification(ws, id, stillQueued.getKey(), stillQueued.getValue());
+                    String uri = pathFactory.apply(evt);
+                    synchronized (subscription) {
+                        if (subscription.id == null) {
+                            subscription.pending.add(new SimpleImmutableEntry<>(dto, uri));
+                        } else {
+                            sendNotification(ws, subscription.id, dto, uri);
                         }
-                        sendNotification(ws, id, dto, pathFactory.apply(evt));
-                    } else {
-                        logger.warn("Ignoring message due to long wait. {}", failureMessage);
                     }
                 }
             } catch (Throwable e) {
@@ -638,11 +726,19 @@ public class WebSocketEndpoint {
         };
     }
 
-    private boolean checkLatch(CountDownLatch latch) {
-        try {
-            return latch.await(500, TimeUnit.MILLISECONDS);
-        } catch (Exception e) {
-            return false;
+    /**
+     * Queues a message for the client
+     *
+     * @param ws        WebSocket session
+     * @param payload   Message
+     * @param onFailure Called if the message cannot be written
+     */
+    private void send(final Session ws, final String payload, final Consumer<Throwable> onFailure) {
+        final OfferResult offerResult = outbound.offer(ws, payload, onFailure);
+        if (offerResult == OfferResult.OVERFLOW) {
+            disconnectSlowClient(ws);
+        } else if (offerResult == OfferResult.CLOSED) {
+            logger.debug("Dropping message for closed WebSocket {}", ws);
         }
     }
 
@@ -656,22 +752,18 @@ public class WebSocketEndpoint {
      */
     private void sendNotification(Session ws, final String listenerId,
             final AbstractResultNotificationDTO result, String uri) {
-        try {
-            result.statusCode = 200;
-            result.uri = uri;
-            result.subscriptionId = listenerId;
-            ws.getRemote().sendString(mapper.writeValueAsString(result));
-        } catch (IOException e) {
+        result.statusCode = 200;
+        result.uri = uri;
+        result.subscriptionId = listenerId;
+        send(ws, mapper.writeValueAsString(result), e -> {
             logger.error("Error sending notification to client: {}", e.getMessage(), e);
-            try {
-                final ErrorResultNotificationDTO errorNotification = new ErrorResultNotificationDTO(listenerId);
-                ws.getRemote().sendString(mapper.writeValueAsString(errorNotification));
-            } catch (IOException e2) {
+            final ErrorResultNotificationDTO errorNotification = new ErrorResultNotificationDTO(listenerId);
+            send(ws, mapper.writeValueAsString(errorNotification), e2 -> {
                 logger.error("Error sending notification to client: {}. Closing WebSocket.", e2.getMessage(), e2);
                 userSession.removeListener(listenerId);
                 WebSocketEndpoint.this.close();
-            }
-        }
+            });
+        });
     }
 
     /**
@@ -699,11 +791,8 @@ public class WebSocketEndpoint {
      * @param dto     Result DTO
      */
     private void sendResult(final Session session, final AbstractResultDTO dto) {
-        try {
-            session.getRemote().sendString(mapper.writeValueAsString(dto));
-        } catch (IOException e) {
-            sendError(session, null, 500, "Error sending results: " + e.getMessage());
-        }
+        send(session, mapper.writeValueAsString(dto),
+                e -> sendError(session, null, 500, "Error sending results: " + e.getMessage()));
     }
 
     /**
@@ -729,10 +818,6 @@ public class WebSocketEndpoint {
             payload = "{\"uri\": null, \"statusCode\": 500, \"error\": \"Error sending error\", \"result\": null}";
         }
 
-        try {
-            session.getRemote().sendString(payload);
-        } catch (IOException e) {
-            logger.error("Error sending error to client: {}", e.getMessage(), e);
-        }
+        send(session, payload, e -> logger.error("Error sending error to client: {}", e.getMessage(), e));
     }
 }
