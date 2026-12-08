@@ -63,7 +63,11 @@ import org.osgi.test.common.annotation.config.WithConfiguration;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
-@WithConfiguration(pid = "sensinact.northbound.websocket", properties = @Property(key = "allow.anonymous", value = "true"))
+// A small character limit, so that the stalled client test does not depend on the socket buffer sizes
+@WithConfiguration(pid = "sensinact.northbound.websocket", properties = {
+        @Property(key = "allow.anonymous", value = "true"),
+        @Property(key = "outbound.max.characters", value = "1048576"),
+})
 @WithConfiguration(pid = "sensinact.session.manager", properties = {
         @Property(key = "auth.policy", value = "ALLOW_ALL"),
         @Property(key = "name", value = "test-session"),
@@ -578,7 +582,7 @@ public class WebSocketTest {
          */
         @Test
         void testStalledClientDoesNotDelayOtherSubscribers() throws Exception {
-            // Enough data to fill the socket buffers and the outbound queue of the stalled client
+            // About 20 MB, far more than the socket buffers and the 1 MB outbound queue of the stalled client
             final int nbUpdates = 800;
             final String largeValue = "x".repeat(25_000);
 
