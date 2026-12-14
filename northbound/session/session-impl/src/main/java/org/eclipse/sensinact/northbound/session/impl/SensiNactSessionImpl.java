@@ -669,7 +669,7 @@ public class SensiNactSessionImpl implements SensiNactSession {
                 Predicate<ProviderSnapshot> provider = ps -> authorizeProvider(m, ps, location != null);
                 Predicate<ServiceSnapshot> service = ss -> authorizeService(m, ss);
                 return m.filteredSnapshot(location, pf == null ? provider : provider.and(pf),
-                        sf == null ? service : service.and(sf), rf == null ? resource : resource.and(rf));
+                        sf == null ? service : service.and(sf), rf == null ? resource : resource.and(rf), snapshotOptions);
             }, this::withholdUnreadValues, null)); // before the value filter, which must not see unread values
             if(waitForGateway) {
                 safeGetValue(snapshots);
