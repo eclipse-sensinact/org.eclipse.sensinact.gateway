@@ -52,7 +52,11 @@ public class ProviderSnapshotImpl extends AbstractSnapshot implements ProviderSn
      */
     private final Provider modelProvider;
 
-    private final List<LinkedProviderSnapshot> linked;
+    /** Options of the snapshot, kept to build the linked providers when they are first read */
+    private final EnumSet<SnapshotOption> snapshotOptions;
+
+    /** Built on first read, in the command of the snapshot: most snapshots of a filter are dropped before */
+    private List<LinkedProviderSnapshot> linked;
 
     /**
      * @param modelPackageUri Provider model package URI
@@ -67,17 +71,7 @@ public class ProviderSnapshotImpl extends AbstractSnapshot implements ProviderSn
         this.modelPackageUri = eClass.getEPackage().getNsURI();
         this.modelName = EMFUtil.getModelName(eClass);
         this.modelProvider = provider;
-        if(snapshotOptions.contains(INCLUDE_LINKED_PROVIDERS_FULL)) {
-            linked = provider.getLinkedProviders().stream()
-                    .<LinkedProviderSnapshot>map(p -> new LinkedProviderSnapshotImpl(p, snapshotInstant, true))
-                    .toList();
-        } else if(snapshotOptions.contains(INCLUDE_LINKED_PROVIDER_IDS)) {
-            linked = provider.getLinkedProviders().stream()
-                    .<LinkedProviderSnapshot>map(p -> new LinkedProviderSnapshotImpl(p, snapshotInstant, false))
-                    .toList();
-        } else {
-            linked = List.of();
-        }
+        this.snapshotOptions = snapshotOptions;
     }
 
     @Override
@@ -122,6 +116,20 @@ public class ProviderSnapshotImpl extends AbstractSnapshot implements ProviderSn
 
     @Override
     public List<LinkedProviderSnapshot> getLinkedProviders() {
+        if (linked == null) {
+            final Instant snapshotInstant = getSnapshotTime();
+            if (snapshotOptions.contains(INCLUDE_LINKED_PROVIDERS_FULL)) {
+                linked = modelProvider.getLinkedProviders().stream()
+                        .<LinkedProviderSnapshot>map(p -> new LinkedProviderSnapshotImpl(p, snapshotInstant, true))
+                        .toList();
+            } else if (snapshotOptions.contains(INCLUDE_LINKED_PROVIDER_IDS)) {
+                linked = modelProvider.getLinkedProviders().stream()
+                        .<LinkedProviderSnapshot>map(p -> new LinkedProviderSnapshotImpl(p, snapshotInstant, false))
+                        .toList();
+            } else {
+                linked = List.of();
+            }
+        }
         return linked;
     }
 }

@@ -354,9 +354,11 @@ public class SensinactDigitalTwinImpl extends CommandScopedImpl implements Sensi
                     .filter(p -> geoFilter.test(p, p.getModelProvider().getAdmin().getLocation()));
         }
 
-        // Filter providers according to their services
+        // Filter providers according to their services. The links are read here, in the command, for the kept
+        // providers only
         providersStream = providersStream.map(p -> {
             snapshotServicesAndResources(svcFilter, rcFilter, snapshotTime, p, false);
+            p.getLinkedProviders();
             return p;
         });
 
@@ -416,6 +418,8 @@ public class SensinactDigitalTwinImpl extends CommandScopedImpl implements Sensi
                 nexusProvider, snapshotTime, snapshotOptions);
 
         snapshotServicesAndResources(serviceFilter, resourceFilter, snapshotTime, providerSnapshot, true);
+        // Read in the command: the links are built on first read
+        providerSnapshot.getLinkedProviders();
         return providerSnapshot;
     }
 
