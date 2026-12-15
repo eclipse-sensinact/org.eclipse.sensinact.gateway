@@ -52,11 +52,8 @@ public class ProviderSnapshotImpl extends AbstractSnapshot implements ProviderSn
      */
     private final Provider modelProvider;
 
-    /** Options of the snapshot, kept to build the linked providers when they are first read */
-    private final EnumSet<SnapshotOption> snapshotOptions;
-
-    /** Built on first read, in the command of the snapshot: most snapshots of a filter are dropped before */
-    private List<LinkedProviderSnapshot> linked;
+    /** Empty until resolved in the command of the snapshot: most snapshots of a filter are dropped before */
+    private List<LinkedProviderSnapshot> linked = List.of();
 
     /**
      * @param modelPackageUri Provider model package URI
@@ -64,14 +61,12 @@ public class ProviderSnapshotImpl extends AbstractSnapshot implements ProviderSn
      * @param provider        Provider model
      * @param snapshotInstant Instant of snapshot
      */
-    public ProviderSnapshotImpl(final Provider provider,
-            final Instant snapshotInstant, EnumSet<SnapshotOption> snapshotOptions) {
+    public ProviderSnapshotImpl(final Provider provider, final Instant snapshotInstant) {
         super(provider.getId(), snapshotInstant);
         EClass eClass = provider.eClass();
         this.modelPackageUri = eClass.getEPackage().getNsURI();
         this.modelName = EMFUtil.getModelName(eClass);
         this.modelProvider = provider;
-        this.snapshotOptions = snapshotOptions;
     }
 
     @Override
@@ -114,22 +109,27 @@ public class ProviderSnapshotImpl extends AbstractSnapshot implements ProviderSn
         return modelProvider;
     }
 
+    /**
+     * Builds the linked providers from the model: to be called in the command of the snapshot only, as it reads the
+     * live model
+     *
+     * @param snapshotOptions options of the snapshot, which select the linked providers to build
+     */
+    public void resolveLinkedProviders(EnumSet<SnapshotOption> snapshotOptions) {
+        final Instant snapshotInstant = getSnapshotTime();
+        if (snapshotOptions.contains(INCLUDE_LINKED_PROVIDERS_FULL)) {
+            linked = modelProvider.getLinkedProviders().stream()
+                    .<LinkedProviderSnapshot>map(p -> new LinkedProviderSnapshotImpl(p, snapshotInstant, true))
+                    .toList();
+        } else if (snapshotOptions.contains(INCLUDE_LINKED_PROVIDER_IDS)) {
+            linked = modelProvider.getLinkedProviders().stream()
+                    .<LinkedProviderSnapshot>map(p -> new LinkedProviderSnapshotImpl(p, snapshotInstant, false))
+                    .toList();
+        }
+    }
+
     @Override
     public List<LinkedProviderSnapshot> getLinkedProviders() {
-        if (linked == null) {
-            final Instant snapshotInstant = getSnapshotTime();
-            if (snapshotOptions.contains(INCLUDE_LINKED_PROVIDERS_FULL)) {
-                linked = modelProvider.getLinkedProviders().stream()
-                        .<LinkedProviderSnapshot>map(p -> new LinkedProviderSnapshotImpl(p, snapshotInstant, true))
-                        .toList();
-            } else if (snapshotOptions.contains(INCLUDE_LINKED_PROVIDER_IDS)) {
-                linked = modelProvider.getLinkedProviders().stream()
-                        .<LinkedProviderSnapshot>map(p -> new LinkedProviderSnapshotImpl(p, snapshotInstant, false))
-                        .toList();
-            } else {
-                linked = List.of();
-            }
-        }
         return linked;
     }
 }
