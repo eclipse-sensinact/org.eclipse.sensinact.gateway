@@ -669,8 +669,8 @@ public class SensiNactSessionImpl implements SensiNactSession {
                 // The authorizer is given the twin objects, which have the descendants: the snapshots have none yet
                 Predicate<ProviderSnapshot> provider = ps -> authorizeProvider(m, ps, location != null);
                 Predicate<ServiceSnapshot> service = ss -> authorizeService(m, ss);
-                // The filter first: it reads names only and is cheaper than an authorization, which only the kept
-                // items need. An item is returned only if both accept it
+                // An item is returned only if both the filter and the authorization accept it, whatever the
+                // filter reads: testing the filter first spares the authorization of the items it drops
                 return safeProviderSnapshots(m, m.filteredSnapshot(location, pf == null ? provider : pf.and(provider),
                         sf == null ? service : sf.and(service), rf == null ? resource : rf.and(resource), snapshotOptions));
             }, this::withholdUnreadValues, null)); // before the value filter, which must not see unread values
@@ -717,13 +717,10 @@ public class SensiNactSessionImpl implements SensiNactSession {
         if (ps == null) {
             return null;
         }
+        // Always an immutable copy: the snapshot of the twin holds the EMF model and mutable metadata
         final List<LinkedProviderSnapshot> links = ps.getLinkedProviders();
-        if (links.isEmpty()) {
-            // Nothing to check: keep the snapshot of the twin
-            return ps;
-        }
         return new ImmutableProviderSnapshot(ps.getModelPackageUri(), ps.getModelName(), ps.getName(),
-                ps.getSnapshotTime(), ps.getServices(), authorizedLinksFilter(twin, links));
+                ps.getSnapshotTime(), ps.getServices(), links.isEmpty() ? links : authorizedLinksFilter(twin, links));
     }
 
     /**

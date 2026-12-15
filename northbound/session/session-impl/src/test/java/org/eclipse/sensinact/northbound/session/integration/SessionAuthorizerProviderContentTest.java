@@ -280,6 +280,19 @@ public class SessionAuthorizerProviderContentTest {
         }
     }
 
+    @Test
+    void testSnapshotsWithoutLinksAreImmutable() {
+        final EnumSet<SensinactDigitalTwin.SnapshotOption> none = EnumSet.noneOf(SensinactDigitalTwin.SnapshotOption.class);
+        final Map<String, ProviderSnapshot> snapshots = Map.of("provider snapshot",
+                session().providerSnapshot(PROVIDER, none), "filtered snapshot",
+                session().filteredSnapshot(providerCriterion(PROVIDER), none).get(0));
+        snapshots.forEach((kind, snapshot) -> {
+            assertTrue(snapshot.getLinkedProviders().isEmpty(), kind);
+            final ResourceSnapshot r1 = snapshot.getResource("svc1", "r1");
+            assertThrows(UnsupportedOperationException.class, () -> r1.getMetadata().put("x", 1), kind);
+        });
+    }
+
     private static List<String> linkNames(ProviderSnapshot snapshot) {
         return snapshot.getLinkedProviders().stream().map(LinkedProviderSnapshot::getName).toList();
     }
