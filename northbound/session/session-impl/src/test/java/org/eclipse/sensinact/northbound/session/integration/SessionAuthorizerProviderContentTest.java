@@ -12,11 +12,13 @@
 **********************************************************************/
 package org.eclipse.sensinact.northbound.session.integration;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Hashtable;
 import java.util.List;
@@ -25,6 +27,8 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 
 import org.eclipse.sensinact.core.authorization.Authorizer;
 import org.eclipse.sensinact.core.authorization.NotPermittedException;
@@ -33,12 +37,16 @@ import org.eclipse.sensinact.core.command.AbstractTwinCommand;
 import org.eclipse.sensinact.core.command.GatewayThread;
 import org.eclipse.sensinact.core.push.DataUpdate;
 import org.eclipse.sensinact.core.push.dto.GenericDto;
+import org.eclipse.sensinact.core.snapshot.ICriterion;
+import org.eclipse.sensinact.core.snapshot.LinkedProviderSnapshot;
 import org.eclipse.sensinact.core.snapshot.ProviderSnapshot;
 import org.eclipse.sensinact.core.snapshot.ResourceSnapshot;
+import org.eclipse.sensinact.core.snapshot.ResourceValueFilter;
 import org.eclipse.sensinact.core.snapshot.ServiceSnapshot;
 import org.eclipse.sensinact.core.twin.SensinactDigitalTwin;
 import org.eclipse.sensinact.core.twin.SensinactProvider;
 import org.eclipse.sensinact.core.twin.SensinactService;
+import org.eclipse.sensinact.gateway.geojson.GeoJsonObject;
 import org.eclipse.sensinact.northbound.security.api.AuthorizationEngine;
 import org.eclipse.sensinact.northbound.security.api.PreAuthorizer;
 import org.eclipse.sensinact.northbound.security.api.UserInfo;
@@ -74,6 +82,9 @@ public class SessionAuthorizerProviderContentTest {
     /** A provider with one service and one resource, which the tests link to the first one */
     private static final String CHILD = "LinkedChildProvider";
 
+    /** A provider that holds r3, like the second service of the first one, which some tests link to the first one */
+    private static final String SIBLING = "LinkedSiblingProvider";
+
     private static final UserInfo BOB = new TestUserInfo("bob", true);
 
     /** What the authorizer was given: the calls with an object, with what it could read in it, and the calls by name */
@@ -90,6 +101,9 @@ public class SessionAuthorizerProviderContentTest {
     private final Recorder recorder = new Recorder();
 
     private ServiceRegistration<AuthorizationEngine> registration;
+
+    @InjectService
+    GatewayThread thread;
 
     @InjectBundleContext
     BundleContext context;
@@ -118,6 +132,14 @@ public class SessionAuthorizerProviderContentTest {
         child.type = Integer.class;
         child.timestamp = Instant.now();
         push.pushUpdate(child).getValue();
+        GenericDto sibling = new GenericDto();
+        sibling.provider = SIBLING;
+        sibling.service = "svc2";
+        sibling.resource = "r3";
+        sibling.value = 1;
+        sibling.type = Integer.class;
+        sibling.timestamp = Instant.now();
+        push.pushUpdate(sibling).getValue();
         Hashtable<String, Object> properties = new Hashtable<>();
         properties.put("scope", "SessionAuthorizerProviderContentTest");
         registration = context.registerService(AuthorizationEngine.class, new RecordingEngine(recorder, null), properties);
@@ -130,7 +152,7 @@ public class SessionAuthorizerProviderContentTest {
         thread.execute(new AbstractTwinCommand<Void>() {
             @Override
             protected Promise<Void> call(SensinactDigitalTwin twin, PromiseFactory pf) {
-                for (String name : List.of(PROVIDER, CHILD)) {
+                for (String name : List.of(PROVIDER, CHILD, SIBLING)) {
                     SensinactProvider sp = twin.getProvider(name);
                     if (sp != null) {
                         sp.delete();
@@ -226,14 +248,85 @@ public class SessionAuthorizerProviderContentTest {
     }
 
     @Test
-    void testLinkedProvidersOfAProviderSnapshotAreTestedByName() {
+    void testLinkedProvidersOfAProviderSnapshotAreTestedWithTheirTwin() {
         session().linkProviders(PROVIDER, CHILD);
         recorder.clear();
         assertTrue(session().describeProvider(PROVIDER).linkedProviders.contains(CHILD));
-        // The links of a snapshot are filtered after the command, from their snapshots, which have no service and no
-        // twin: by name
-        assertTrue(recorder.names.contains("provider DESCRIBE " + CHILD), recorder.names.toString());
-        assertTrue(recorder.objects.stream().noneMatch(c -> c.contains(CHILD)), recorder.objects.toString());
+        // The links of a snapshot are filtered in its command, with the twin object of each linked provider
+        assertTrue(has(recorder.objects, "provider DESCRIBE " + CHILD + " [admin, svc]"), recorder.objects.toString());
+        assertTrue(recorder.names.stream().noneMatch(c -> c.contains(CHILD)), recorder.names.toString());
+    }
+
+    @Test
+    void testLinkedProvidersAllowedFromTheirContent() throws Exception {
+        // Linked in a command: linking checks UPDATE by name, which the restricted engine denies
+        thread.execute(new AbstractTwinCommand<Void>() {
+            @Override
+            protected Promise<Void> call(SensinactDigitalTwin twin, PromiseFactory pf) {
+                twin.getProvider(PROVIDER).addLinkedProvider(twin.getProvider(CHILD));
+                twin.getProvider(PROVIDER).addLinkedProvider(twin.getProvider(SIBLING));
+                return pf.resolved(null);
+            }
+        }).getValue();
+        // The engine allows a provider from its content only, as a rule on the resources does: by name, it denies
+        allowOnlyWhatContains("r3");
+        final EnumSet<SensinactDigitalTwin.SnapshotOption> links = EnumSet
+                .of(SensinactDigitalTwin.SnapshotOption.INCLUDE_LINKED_PROVIDER_IDS);
+        assertEquals(List.of(SIBLING), session().describeProvider(PROVIDER).linkedProviders);
+        assertEquals(List.of(SIBLING), linkNames(session().providerSnapshot(PROVIDER, links)));
+        for (ICriterion filter : Arrays.asList(null, providerCriterion(PROVIDER))) {
+            ProviderSnapshot snapshot = session().filteredSnapshot(filter, links).stream()
+                    .filter(p -> PROVIDER.equals(p.getName())).findFirst().orElseThrow();
+            assertEquals(List.of(SIBLING), linkNames(snapshot), filter == null ? "no filter" : "provider filter");
+        }
+    }
+
+    @Test
+    void testSnapshotsAreImmutable() {
+        // Without links nor hidden values, which once returned the snapshots of the twin
+        final EnumSet<SensinactDigitalTwin.SnapshotOption> none = EnumSet.noneOf(SensinactDigitalTwin.SnapshotOption.class);
+        final Map<String, ResourceSnapshot> snapshots = Map.of(
+                "provider snapshot", session().providerSnapshot(PROVIDER, none).getResource("svc1", "r1"),
+                "filtered snapshot",
+                session().filteredSnapshot(providerCriterion(PROVIDER), none).get(0).getResource("svc1", "r1"),
+                "service snapshot", session().serviceSnapshot(PROVIDER, "svc1").getResource("r1"),
+                "resource snapshot", session().resourceSnapshot(PROVIDER, "svc1", "r1"));
+        assertAll(snapshots.entrySet().stream().map(e -> () -> assertThrows(UnsupportedOperationException.class,
+                () -> e.getValue().getMetadata().put("x", 1), e.getKey())));
+    }
+
+    private static List<String> linkNames(ProviderSnapshot snapshot) {
+        return snapshot.getLinkedProviders().stream().map(LinkedProviderSnapshot::getName).toList();
+    }
+
+    /** Selects one provider by name */
+    private static ICriterion providerCriterion(String name) {
+        return new ICriterion() {
+            @Override
+            public BiPredicate<ProviderSnapshot, GeoJsonObject> getLocationFilter() {
+                return null;
+            }
+
+            @Override
+            public Predicate<ProviderSnapshot> getProviderFilter() {
+                return p -> name.equals(p.getName());
+            }
+
+            @Override
+            public Predicate<ServiceSnapshot> getServiceFilter() {
+                return null;
+            }
+
+            @Override
+            public Predicate<ResourceSnapshot> getResourceFilter() {
+                return null;
+            }
+
+            @Override
+            public ResourceValueFilter getResourceValueFilter() {
+                return null;
+            }
+        };
     }
 
     @Test
@@ -329,7 +422,9 @@ public class SessionAuthorizerProviderContentTest {
                 @Override
                 public boolean hasProviderPermission(PermissionLevel level, String uri, String model, String provider) {
                     recorder.names.add("provider " + level + " " + provider);
-                    return true;
+                    // By name, nothing tells the content: a restricted engine denies, as one with rules on the
+                    // resources only does
+                    return required == null;
                 }
 
                 @Override

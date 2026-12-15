@@ -342,7 +342,7 @@ public class SensinactDigitalTwinImpl extends CommandScopedImpl implements Sensi
 
         // Filter providers with their API model
         Stream<ProviderSnapshotImpl> providersStream = nexusImpl.getProviders().stream()
-                .map(p -> new ProviderSnapshotImpl(p, snapshotTime, snapshotOptions));
+                .map(p -> new ProviderSnapshotImpl(p, snapshotTime));
         if (providerFilter != null) {
             providersStream = providersStream.filter(providerFilter);
         }
@@ -354,9 +354,11 @@ public class SensinactDigitalTwinImpl extends CommandScopedImpl implements Sensi
                     .filter(p -> geoFilter.test(p, p.getModelProvider().getAdmin().getLocation()));
         }
 
-        // Filter providers according to their services
+        // Filter providers according to their services. The links are resolved here, in the command, for the kept
+        // providers only
         providersStream = providersStream.map(p -> {
             snapshotServicesAndResources(svcFilter, rcFilter, snapshotTime, p, false);
+            p.resolveLinkedProviders(snapshotOptions);
             return p;
         });
 
@@ -412,10 +414,10 @@ public class SensinactDigitalTwinImpl extends CommandScopedImpl implements Sensi
             return null;
         }
 
-        final ProviderSnapshotImpl providerSnapshot = new ProviderSnapshotImpl(
-                nexusProvider, snapshotTime, snapshotOptions);
+        final ProviderSnapshotImpl providerSnapshot = new ProviderSnapshotImpl(nexusProvider, snapshotTime);
 
         snapshotServicesAndResources(serviceFilter, resourceFilter, snapshotTime, providerSnapshot, true);
+        providerSnapshot.resolveLinkedProviders(snapshotOptions);
         return providerSnapshot;
     }
 
@@ -443,8 +445,7 @@ public class SensinactDigitalTwinImpl extends CommandScopedImpl implements Sensi
         }
 
         // Minimal snapshot of the provider owning the service
-        final ProviderSnapshotImpl providerSnapshot = new ProviderSnapshotImpl(
-                nexusProvider, snapshotTime, NO_SNAPSHOT_OPTIONS);
+        final ProviderSnapshotImpl providerSnapshot = new ProviderSnapshotImpl(nexusProvider, snapshotTime);
 
         // Describe the service
         final ServiceSnapshotImpl svcSnapshot = new ServiceSnapshotImpl(providerSnapshot, serviceName,
@@ -485,8 +486,7 @@ public class SensinactDigitalTwinImpl extends CommandScopedImpl implements Sensi
         }
 
         // Minimal description of the provider owning the service
-        final ProviderSnapshotImpl providerSnapshot = new ProviderSnapshotImpl(
-                nexusProvider, snapshotTime, NO_SNAPSHOT_OPTIONS);
+        final ProviderSnapshotImpl providerSnapshot = new ProviderSnapshotImpl(nexusProvider, snapshotTime);
 
         // Minimal description of the service owning the resource
         final ServiceSnapshotImpl svcSnapshot = new ServiceSnapshotImpl(providerSnapshot, serviceName,

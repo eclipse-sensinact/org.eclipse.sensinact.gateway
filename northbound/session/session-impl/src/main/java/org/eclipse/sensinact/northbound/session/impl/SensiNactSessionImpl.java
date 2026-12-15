@@ -654,8 +654,9 @@ public class SensiNactSessionImpl implements SensiNactSession {
 
         Promise<List<ProviderSnapshot>> snapshots;
         if (filter == null) {
-            snapshots = thread.execute(getCommand((m) -> m.filteredSnapshot(null, ps -> authorizeProvider(m, ps, false),
-                    ss -> authorizeService(m, ss), resource, snapshotOptions), this::withholdUnreadValues, null));
+            snapshots = thread.execute(getCommand((m) -> safeProviderSnapshots(m, m.filteredSnapshot(null,
+                    ps -> authorizeProvider(m, ps, false), ss -> authorizeService(m, ss), resource, snapshotOptions)),
+                    this::withholdUnreadValues, null));
             if(waitForGateway) {
                 safeGetValue(snapshots);
             }
@@ -668,8 +669,10 @@ public class SensiNactSessionImpl implements SensiNactSession {
                 // The authorizer is given the twin objects, which have the descendants: the snapshots have none yet
                 Predicate<ProviderSnapshot> provider = ps -> authorizeProvider(m, ps, location != null);
                 Predicate<ServiceSnapshot> service = ss -> authorizeService(m, ss);
-                return m.filteredSnapshot(location, pf == null ? provider : provider.and(pf),
-                        sf == null ? service : service.and(sf), rf == null ? resource : resource.and(rf), snapshotOptions);
+                // An item is returned only if both the filter and the authorization accept it, whatever the
+                // filter reads: testing the filter first spares the authorization of the items it drops
+                return safeProviderSnapshots(m, m.filteredSnapshot(location, pf == null ? provider : pf.and(provider),
+                        sf == null ? service : sf.and(service), rf == null ? resource : rf.and(resource), snapshotOptions));
             }, this::withholdUnreadValues, null)); // before the value filter, which must not see unread values
             if(waitForGateway) {
                 safeGetValue(snapshots);
@@ -685,23 +688,39 @@ public class SensiNactSessionImpl implements SensiNactSession {
                     .toList());
             }
         }
-        return snapshots
-                .map(l -> l.stream()
-                .map(this::safeProviderSnapshot)
-                .toList());
+        return snapshots;
     }
 
     /**
-     * Takes a provider snapshot and applies authorization checks to the linked providers
+     * Takes provider snapshots and applies authorization checks to their linked providers, in the command that took
+     * them
+     *
+     * @param twin the twin of the command that takes the snapshots
+     * @param snapshots
+     * @return
+     */
+    private List<ProviderSnapshot> safeProviderSnapshots(SensinactDigitalTwin twin, List<ProviderSnapshot> snapshots) {
+        return snapshots.stream().map(ps -> safeProviderSnapshot(twin, ps)).toList();
+    }
+
+    /**
+     * Takes a provider snapshot and applies authorization checks to the linked providers, in the command that took it:
+     * the authorizer is given the twin objects of the linked providers, which have the descendants
      * <p>
      * <strong><em>Does not perform authorization checks on services or resources</em></strong>
      *
+     * @param twin the twin of the command that takes the snapshot
      * @param ps
      * @return
      */
-    private ProviderSnapshot safeProviderSnapshot(ProviderSnapshot ps) {
-        return ps == null ? null : new ImmutableProviderSnapshot(ps.getModelPackageUri(), ps.getModelName(),
-                ps.getName(), ps.getSnapshotTime(), ps.getServices(), authorizedLinksFilter(ps.getLinkedProviders()));
+    private ProviderSnapshot safeProviderSnapshot(SensinactDigitalTwin twin, ProviderSnapshot ps) {
+        if (ps == null) {
+            return null;
+        }
+        // Always an immutable copy: the snapshot of the twin holds the EMF model and mutable metadata
+        final List<LinkedProviderSnapshot> links = ps.getLinkedProviders();
+        return new ImmutableProviderSnapshot(ps.getModelPackageUri(), ps.getModelName(), ps.getName(),
+                ps.getSnapshotTime(), ps.getServices(), links.isEmpty() ? links : authorizedLinksFilter(twin, links));
     }
 
     /**
@@ -741,25 +760,6 @@ public class SensiNactSessionImpl implements SensiNactSession {
     }
 
     /**
-     * Authorizes collection of a provider snapshot, including whether location access is permitted, by names only: for
-     * a snapshot that has no twin object, such as a linked provider tested after its command.
-     * <p>
-     * This should be used before geo-filtering, as the provider's location may not be visible to
-     * the caller.
-     *
-     * @param ps
-     * @param useLocation
-     * @return
-     */
-    private boolean authorizeProvider(CommonProviderSnapshot ps, boolean useLocation) {
-        if(useLocation && !hasReadResourcePermission(ps, "admin", "location")) {
-            return false;
-        }
-
-        return authorizer.hasProviderPermission(DESCRIBE, ps.getModelPackageUri(), ps.getModelName(), ps.getName());
-    }
-
-    /**
      * Authorizes READ access for the supplied resource
      * @param ps
      * @param service
@@ -776,8 +776,9 @@ public class SensiNactSessionImpl implements SensiNactSession {
      * @param links
      * @return
      */
-    private List<LinkedProviderSnapshot> authorizedLinksFilter(List<LinkedProviderSnapshot> links) {
-        return links.stream().map(this::mapWithPermission).filter(Objects::nonNull).toList();
+    private List<LinkedProviderSnapshot> authorizedLinksFilter(SensinactDigitalTwin twin,
+            List<LinkedProviderSnapshot> links) {
+        return links.stream().map(lp -> mapWithPermission(twin, lp)).filter(Objects::nonNull).toList();
     }
 
     /**
@@ -787,8 +788,8 @@ public class SensiNactSessionImpl implements SensiNactSession {
      * @param snapshot
      * @return
      */
-    private LinkedProviderSnapshot mapWithPermission(LinkedProviderSnapshot snapshot) {
-        if(authorizeProvider(snapshot, false)) {
+    private LinkedProviderSnapshot mapWithPermission(SensinactDigitalTwin twin, LinkedProviderSnapshot snapshot) {
+        if(authorizeProvider(twin, snapshot, false)) {
             boolean transform = false;
             String friendlyName = snapshot.getFriendlyName();
             if(friendlyName != null && !hasReadResourcePermission(snapshot, "admin", "friendlyName")) {
@@ -838,7 +839,7 @@ public class SensiNactSessionImpl implements SensiNactSession {
     /**
      * Replaces each resource that the caller cannot read by a copy with no value
      *
-     * @return the snapshot itself when the caller can read all its values
+     * @return an immutable snapshot, the given one when it already is and the caller can read all its values
      */
     private ProviderSnapshot withholdUnreadValues(ProviderSnapshot ps) {
         // One authorizer call per resource, in a single pass. Only lists of references are built here: the
@@ -860,7 +861,9 @@ public class SensiNactSessionImpl implements SensiNactSession {
             resourcesOfServices.add(resources);
         }
         if (!anyHidden) {
-            return ps;
+            // Never the snapshot of the twin: it holds the EMF model and mutable metadata
+            return ps instanceof ImmutableProviderSnapshot ? ps : new ImmutableProviderSnapshot(ps.getModelPackageUri(),
+                    ps.getModelName(), ps.getName(), ps.getSnapshotTime(), ps.getServices(), ps.getLinkedProviders());
         }
         final List<ServiceSnapshot> services = new ArrayList<>();
         int index = 0;
@@ -1075,9 +1078,9 @@ public class SensiNactSessionImpl implements SensiNactSession {
                     }
                 }
                 // Only get the parts of the snapshot that we're allowed to see
-                return m.snapshotProvider(provider, ss -> authorizeService(m, ss),
-                        includeResources ? this::authorizeResource : x -> false, snapshotOptions);
-            }, ps -> safeProviderSnapshot(withholdUnreadValues(ps)));
+                return safeProviderSnapshot(m, m.snapshotProvider(provider, ss -> authorizeService(m, ss),
+                        includeResources ? this::authorizeResource : x -> false, snapshotOptions));
+            }, this::withholdUnreadValues);
     }
 
     @Override
@@ -1186,9 +1189,9 @@ public class SensiNactSessionImpl implements SensiNactSession {
                     parentProvider.removeLinkedProvider(childProvider);
                 }
                 // Only get the parts of the snapshot that we're allowed to see
-                return m.snapshotProvider(parent, ss -> authorizeService(m, ss),
-                        x -> false, EnumSet.of(INCLUDE_LINKED_PROVIDER_IDS));
-            }, ps -> toProviderDescription(safeProviderSnapshot(ps)));
+                return safeProviderSnapshot(m, m.snapshotProvider(parent, ss -> authorizeService(m, ss),
+                        x -> false, EnumSet.of(INCLUDE_LINKED_PROVIDER_IDS)));
+            }, this::toProviderDescription);
     }
 
     @Override
