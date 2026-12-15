@@ -669,8 +669,10 @@ public class SensiNactSessionImpl implements SensiNactSession {
                 // The authorizer is given the twin objects, which have the descendants: the snapshots have none yet
                 Predicate<ProviderSnapshot> provider = ps -> authorizeProvider(m, ps, location != null);
                 Predicate<ServiceSnapshot> service = ss -> authorizeService(m, ss);
-                return safeProviderSnapshots(m, m.filteredSnapshot(location, pf == null ? provider : provider.and(pf),
-                        sf == null ? service : service.and(sf), rf == null ? resource : resource.and(rf), snapshotOptions));
+                // The filter first: it reads names only and is cheaper than an authorization, which only the kept
+                // items need. An item is returned only if both accept it
+                return safeProviderSnapshots(m, m.filteredSnapshot(location, pf == null ? provider : pf.and(provider),
+                        sf == null ? service : sf.and(service), rf == null ? resource : rf.and(resource), snapshotOptions));
             }, this::withholdUnreadValues, null)); // before the value filter, which must not see unread values
             if(waitForGateway) {
                 safeGetValue(snapshots);
