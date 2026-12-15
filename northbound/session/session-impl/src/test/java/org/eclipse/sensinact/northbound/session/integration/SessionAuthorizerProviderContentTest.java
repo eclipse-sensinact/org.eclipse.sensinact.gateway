@@ -12,6 +12,7 @@
 **********************************************************************/
 package org.eclipse.sensinact.northbound.session.integration;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -281,16 +282,17 @@ public class SessionAuthorizerProviderContentTest {
     }
 
     @Test
-    void testSnapshotsWithoutLinksAreImmutable() {
+    void testSnapshotsAreImmutable() {
+        // Without links nor hidden values, which once returned the snapshots of the twin
         final EnumSet<SensinactDigitalTwin.SnapshotOption> none = EnumSet.noneOf(SensinactDigitalTwin.SnapshotOption.class);
-        final Map<String, ProviderSnapshot> snapshots = Map.of("provider snapshot",
-                session().providerSnapshot(PROVIDER, none), "filtered snapshot",
-                session().filteredSnapshot(providerCriterion(PROVIDER), none).get(0));
-        snapshots.forEach((kind, snapshot) -> {
-            assertTrue(snapshot.getLinkedProviders().isEmpty(), kind);
-            final ResourceSnapshot r1 = snapshot.getResource("svc1", "r1");
-            assertThrows(UnsupportedOperationException.class, () -> r1.getMetadata().put("x", 1), kind);
-        });
+        final Map<String, ResourceSnapshot> snapshots = Map.of(
+                "provider snapshot", session().providerSnapshot(PROVIDER, none).getResource("svc1", "r1"),
+                "filtered snapshot",
+                session().filteredSnapshot(providerCriterion(PROVIDER), none).get(0).getResource("svc1", "r1"),
+                "service snapshot", session().serviceSnapshot(PROVIDER, "svc1").getResource("r1"),
+                "resource snapshot", session().resourceSnapshot(PROVIDER, "svc1", "r1"));
+        assertAll(snapshots.entrySet().stream().map(e -> () -> assertThrows(UnsupportedOperationException.class,
+                () -> e.getValue().getMetadata().put("x", 1), e.getKey())));
     }
 
     private static List<String> linkNames(ProviderSnapshot snapshot) {

@@ -839,7 +839,7 @@ public class SensiNactSessionImpl implements SensiNactSession {
     /**
      * Replaces each resource that the caller cannot read by a copy with no value
      *
-     * @return the snapshot itself when the caller can read all its values
+     * @return an immutable snapshot, the given one when it already is and the caller can read all its values
      */
     private ProviderSnapshot withholdUnreadValues(ProviderSnapshot ps) {
         // One authorizer call per resource, in a single pass. Only lists of references are built here: the
@@ -861,7 +861,9 @@ public class SensiNactSessionImpl implements SensiNactSession {
             resourcesOfServices.add(resources);
         }
         if (!anyHidden) {
-            return ps;
+            // Never the snapshot of the twin: it holds the EMF model and mutable metadata
+            return ps instanceof ImmutableProviderSnapshot ? ps : new ImmutableProviderSnapshot(ps.getModelPackageUri(),
+                    ps.getModelName(), ps.getName(), ps.getSnapshotTime(), ps.getServices(), ps.getLinkedProviders());
         }
         final List<ServiceSnapshot> services = new ArrayList<>();
         int index = 0;
