@@ -30,8 +30,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.concurrent.ExecutorService;
+import java.util.Set;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -47,10 +48,14 @@ import org.osgi.service.typedevent.propertytypes.EventTopics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.moquette.broker.ClientDescriptor;
 import io.moquette.broker.Server;
 import io.moquette.broker.config.IConfig;
 import io.moquette.broker.config.MemoryConfig;
+import io.moquette.broker.security.PermitAllAuthorizatorPolicy;
+import io.moquette.broker.subscriptions.Topic;
 import io.moquette.interception.AbstractInterceptHandler;
+import io.moquette.interception.messages.InterceptConnectMessage;
 import io.moquette.interception.messages.InterceptSubscribeMessage;
 import io.moquette.interception.messages.InterceptUnsubscribeMessage;
 import io.netty.buffer.ByteBuf;
@@ -67,6 +72,9 @@ import tools.jackson.databind.json.JsonMapper;
 public class SensorthingsMqttNorthbound extends AbstractInterceptHandler
         implements TypedEventHandler<ResourceNotification> {
 
+    private static final long SWEEP_PERIOD_MS = 5000;
+    private static final long GRACE_PERIOD_MS = 10000;
+
     private static final Logger LOG = LoggerFactory.getLogger(SensorthingsMqttNorthbound.class);
 
     /**
@@ -79,15 +87,27 @@ public class SensorthingsMqttNorthbound extends AbstractInterceptHandler
             .configure(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS, false).build();
 
     private final Object lock = new Object();
-    private final Map<String, Integer> subscriptionCounts = new HashMap<>();
-    private final Map<String, SensorthingsMapper<?>> subscriptions = new HashMap<>();
+    private final Map<String, Subscribers> subscriptions = new HashMap<>();
+
+    /**
+     * Subscribed clients of a topic filter, by client ID
+     */
+    private record Subscribers(SensorthingsMapper<?> mapper, Map<String, Registration> clients) {
+    }
+
+    /**
+     * The end of a subscription is only applied after the grace period: Moquette can
+     * notify it once a newer subscription of the same client has been accepted.
+     */
+    private record Registration(long nanos, boolean ended) {
+    }
 
     private Server mqttBroker;
 
     /**
      * Executor to queue notifications publications
      */
-    private ExecutorService executor;
+    private ScheduledExecutorService executor;
 
     public @interface Config {
 
@@ -116,7 +136,7 @@ public class SensorthingsMqttNorthbound extends AbstractInterceptHandler
     @Activate
     void start(Config config) throws IOException {
         // Setup the queue handler
-        executor = Executors.newSingleThreadExecutor();
+        executor = Executors.newSingleThreadScheduledExecutor();
 
         try {
             mqttBroker = new Server();
@@ -144,7 +164,8 @@ public class SensorthingsMqttNorthbound extends AbstractInterceptHandler
 
             IConfig serverConfig = new MemoryConfig(props);
 
-            mqttBroker.startServer(serverConfig, List.of(this));
+            mqttBroker.startServer(serverConfig, List.of(this), null, null, new SubscriptionPolicy());
+            executor.scheduleWithFixedDelay(this::sweep, SWEEP_PERIOD_MS, SWEEP_PERIOD_MS, TimeUnit.MILLISECONDS);
         } catch (IOException e) {
             executor.shutdownNow();
             executor = null;
@@ -179,19 +200,85 @@ public class SensorthingsMqttNorthbound extends AbstractInterceptHandler
         if (topicFilter.indexOf('+') != -1 || topicFilter.indexOf('#') != -1) {
             LOG.warn("The topic filter {} contains wildcards which is not supported. It will be ignored");
         }
+        register(topicFilter, msg.getClientID());
+    }
+
+    private void register(String topicFilter, String client) {
         synchronized (lock) {
-            if (subscriptionCounts.merge(topicFilter, 1, (a, b) -> a + b) == 1) {
-                subscriptions.put(topicFilter, SensorthingsMapper.create(topicFilter, mapper, gatewayThread));
+            subscriptions.computeIfAbsent(topicFilter,
+                    t -> new Subscribers(SensorthingsMapper.create(t, mapper, gatewayThread), new HashMap<>()))
+                    .clients().put(client, new Registration(System.nanoTime(), false));
+        }
+    }
+
+    private void end(Subscribers subscribers, String client) {
+        subscribers.clients().computeIfPresent(client, (k, v) -> new Registration(System.nanoTime(), true));
+    }
+
+    /**
+     * Removes the clients which have left or unsubscribed, then the mappers without
+     * client. A disconnected client gets nothing, even with a persistent session, as
+     * the notifications have a QoS of 0. Moquette calls
+     * {@link SubscriptionPolicy#canRead(Topic, String, String)} again when such a
+     * session is resumed.
+     */
+    private void sweep() {
+        try {
+            Set<String> connected = mqttBroker.listConnectedClients().stream().map(ClientDescriptor::getClientID)
+                    .collect(Collectors.toSet());
+            synchronized (lock) {
+                long limit = System.nanoTime() - TimeUnit.MILLISECONDS.toNanos(GRACE_PERIOD_MS);
+                subscriptions.values().removeIf(s -> {
+                    s.clients().entrySet().removeIf(e -> e.getValue().nanos() - limit < 0
+                            && (e.getValue().ended() || !connected.contains(e.getKey())));
+                    return s.clients().isEmpty();
+                });
             }
+        } catch (RuntimeException e) {
+            // Moquette can fail to describe a client being disconnected. Letting the
+            // exception go would cancel the next sweeps
+            LOG.warn("Subscriptions not swept, will be retried", e);
+        }
+    }
+
+    /**
+     * Moquette calls {@link #onSubscribe(InterceptSubscribeMessage)} in another
+     * thread after the SUBACK: the notifications sent in between would be lost.
+     * The read access check is the only hook called before the SUBACK.
+     */
+    private class SubscriptionPolicy extends PermitAllAuthorizatorPolicy {
+
+        @Override
+        public boolean canRead(Topic topic, String user, String client) {
+            if (topic.isValid()) {
+                try {
+                    register(topic.toString(), client);
+                } catch (RuntimeException e) {
+                    // An unsupported filter must not break the MQTT session
+                    LOG.warn("No mapper available for the topic filter {}", topic, e);
+                }
+            }
+            return true;
         }
     }
 
     @Override
     public void onUnsubscribe(InterceptUnsubscribeMessage msg) {
-        String topicFilter = msg.getTopicFilter();
         synchronized (lock) {
-            if (subscriptionCounts.computeIfPresent(topicFilter, (k, v) -> v == 1 ? null : v - 1) == null) {
-                subscriptions.remove(topicFilter);
+            Subscribers subscribers = subscriptions.get(msg.getTopicFilter());
+            if (subscribers != null) {
+                end(subscribers, msg.getClientID());
+            }
+        }
+    }
+
+    @Override
+    public void onConnect(InterceptConnectMessage msg) {
+        if (msg.isCleanSession()) {
+            // The former subscriptions of this client are gone, even if it came back
+            // before they were swept. onSubscribe() is called later for the new ones
+            synchronized (lock) {
+                subscriptions.values().forEach(s -> end(s, msg.getClientID()));
             }
         }
     }
@@ -200,7 +287,7 @@ public class SensorthingsMqttNorthbound extends AbstractInterceptHandler
     public void notify(String topic, ResourceNotification event) {
         final List<SensorthingsMapper<?>> listeners;
         synchronized (lock) {
-            listeners = List.copyOf(subscriptions.values());
+            listeners = subscriptions.values().stream().<SensorthingsMapper<?>>map(Subscribers::mapper).toList();
             if (listeners.isEmpty()) {
                 return;
             }
@@ -212,7 +299,7 @@ public class SensorthingsMqttNorthbound extends AbstractInterceptHandler
                     for (Object payload : l.toPayload(event).getValue().collect(Collectors.toList())) {
                         notifyListeners(l.getTopicFilter(), payload);
                     }
-                } catch (InvocationTargetException | InterruptedException e) {
+                } catch (InvocationTargetException | InterruptedException | RuntimeException e) {
                     LOG.error("Error while preparing MQTT payload", e);
                 }
             });
