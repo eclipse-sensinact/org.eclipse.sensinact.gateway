@@ -200,10 +200,17 @@ public class ServerProcessHandler {
             Thread.sleep(500);
         }
 
-        // The JVM prints its threads in its output, to tell a blocked server from a slow one
-        new ProcessBuilder("kill", "-QUIT", String.valueOf(process.pid())).start().waitFor();
-        Thread.sleep(1000);
-        throw new IOException("Server not ready after " + READY_TIMEOUT_SECONDS + " seconds", lastError);
+        final IOException timeout = new IOException("Server not ready after " + READY_TIMEOUT_SECONDS + " seconds",
+                lastError);
+        try {
+            // The JVM prints its threads in its output, to tell a blocked server from a slow one
+            new ProcessBuilder("kill", "-QUIT", String.valueOf(process.pid())).start().waitFor();
+            Thread.sleep(1000);
+        } catch (IOException e) {
+            // No kill command on Windows
+            timeout.addSuppressed(e);
+        }
+        throw timeout;
     }
 
     /**
