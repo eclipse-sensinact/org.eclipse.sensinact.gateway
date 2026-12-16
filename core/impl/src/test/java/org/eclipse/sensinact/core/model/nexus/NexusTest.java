@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -51,6 +52,7 @@ import org.eclipse.emf.ecore.EClassifier;
 import org.eclipse.emf.ecore.EPackage;
 import org.eclipse.emf.ecore.EReference;
 import org.eclipse.emf.ecore.EStructuralFeature;
+import org.eclipse.emf.ecore.EcoreFactory;
 import org.eclipse.emf.ecore.EcorePackage;
 import org.eclipse.emf.ecore.resource.ContentHandler;
 import org.eclipse.emf.ecore.resource.Resource;
@@ -879,29 +881,112 @@ public class NexusTest {
         }
 
         @Test
-        void deleteParentLinkedBySave() {
+        void saveDynamicProviderKeepsStoredLinks() {
 
             ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
             Instant now = Instant.now();
 
             nexus.createModel("TestModel", now);
             Provider child = nexus.createProviderInstance("TestModel", "child", now);
+            Provider ignored = nexus.createProviderInstance("TestModel", "ignored", now);
             Provider parent = ProviderFactory.eINSTANCE.createProvider();
             parent.setId("parent");
             nexus.save(parent);
+            nexus.linkProviders("parent", "child", now);
+            nexus.linkProviders("parent", "parent", now);
 
-            // Replacing a provider by a dynamic one copies its links without registering them
+            // As for any other save, the incoming links are ignored
             DynamicProvider dynamicParent = ProviderFactory.eINSTANCE.createDynamicProvider();
             dynamicParent.setId("parent");
-            dynamicParent.setAdmin(ProviderFactory.eINSTANCE.createAdmin());
-            dynamicParent.getLinkedProviders().add(child);
+            dynamicParent.getLinkedProviders().add(ignored);
             nexus.save(dynamicParent);
-            assertEquals(List.of(child), nexus.getProvider("parent").getLinkedProviders());
 
-            nexus.deleteProvider(ProviderPackage.eNS_URI, "DynamicProvider", "parent");
+            Provider saved = nexus.getProvider("parent");
+            assertTrue(saved instanceof DynamicProvider);
+            assertEquals(List.of(child, saved), saved.getLinkedProviders());
+            assertEquals("DynamicProvider", saved.getAdmin().getModel());
+            assertEquals(ProviderPackage.eNS_URI, saved.getAdmin().getModelPackageUri());
 
-            assertNull(nexus.getProvider("parent"));
-            Mockito.verify(accumulator).removeProvider(ProviderPackage.eNS_URI, "DynamicProvider", "parent");
+            nexus.deleteProvider(EMFUtil.constructPackageUri("TestModel"), "TestModel", "child");
+            assertEquals(List.of(saved), saved.getLinkedProviders());
+        }
+
+        @Test
+        void refusedDynamicProviderKeepsStoredProvider() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            EClass model = nexus.createModel("TestModel", now);
+            nexus.createService(model, "testservice", "testservice", now);
+            Provider parent = nexus.createProviderInstance("TestModel", "parent", now);
+            nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent", "child", now);
+
+            // This model does not have the service of the stored provider
+            DynamicProvider dynamicParent = ProviderFactory.eINSTANCE.createDynamicProvider();
+            dynamicParent.setId("parent");
+            assertThrows(IllegalArgumentException.class, () -> nexus.save(dynamicParent));
+
+            assertSame(parent, nexus.getProvider("parent"));
+            assertNotNull(parent.getAdmin());
+            nexus.deleteProvider(EMFUtil.constructPackageUri("TestModel"), "TestModel", "child");
+            assertEquals(List.of(), parent.getLinkedProviders());
+        }
+
+        @Test
+        void failedMergeKeepsStoredProvider() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            EPackage customPackage = EcoreFactory.eINSTANCE.createEPackage();
+            customPackage.setName("custom");
+            customPackage.setNsURI("https://example.org/custom");
+            EClass customAdmin = EcoreFactory.eINSTANCE.createEClass();
+            customAdmin.setName("CustomAdmin");
+            customAdmin.getESuperTypes().add(ProviderPackage.Literals.ADMIN);
+            customPackage.getEClassifiers().add(customAdmin);
+
+            nexus.createModel("TestModel", now);
+            Provider parent = nexus.createProviderInstance("TestModel", "parent", now);
+            Provider child = ProviderFactory.eINSTANCE.createProvider();
+            child.setId("child");
+            child.setAdmin((Admin) EcoreUtil.create(customAdmin));
+            nexus.save(child);
+            nexus.linkProviders("parent", "child", now);
+            Provider stored = nexus.getProvider("child");
+
+            // The default admin service cannot replace the custom one
+            DynamicProvider dynamicChild = ProviderFactory.eINSTANCE.createDynamicProvider();
+            dynamicChild.setId("child");
+            dynamicChild.setAdmin(ProviderFactory.eINSTANCE.createAdmin());
+            assertThrowsExactly(RuntimeException.class, () -> nexus.save(dynamicChild));
+
+            assertSame(stored, nexus.getProvider("child"));
+            assertEquals(List.of(stored), parent.getLinkedProviders());
+        }
+
+        @Test
+        void saveDynamicProviderUpdatesItsParents() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            nexus.createModel("TestModel", now);
+            Provider parent = nexus.createProviderInstance("TestModel", "parent", now);
+            Provider child = ProviderFactory.eINSTANCE.createProvider();
+            child.setId("child");
+            nexus.save(child);
+            nexus.linkProviders("parent", "child", now);
+
+            DynamicProvider dynamicChild = ProviderFactory.eINSTANCE.createDynamicProvider();
+            dynamicChild.setId("child");
+            nexus.save(dynamicChild);
+            assertEquals(List.of(nexus.getProvider("child")), parent.getLinkedProviders());
+
+            nexus.deleteProvider(ProviderPackage.eNS_URI, "DynamicProvider", "child");
+            assertEquals(List.of(), parent.getLinkedProviders());
         }
 
         @Test
