@@ -18,7 +18,7 @@ import java.util.Map;
 import java.util.Set;
 
 import org.eclipse.sensinact.core.annotation.verb.ActParam;
-import org.eclipse.sensinact.core.authorization.UserInfo;
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.eclipse.sensinact.core.whiteboard.WhiteboardAct;
 import org.osgi.util.promise.Promise;
 import org.osgi.util.promise.PromiseFactory;
@@ -37,7 +37,7 @@ class ActMethod extends AbstractResourceMethod implements WhiteboardAct<Object> 
 
     @Override
     public Promise<Object> act(PromiseFactory promiseFactory, String modelPackageUri, String model, String provider,
-            String service, String resource, Map<String, Object> arguments, UserInfo user) {
+            String service, String resource, Map<String, Object> arguments, SensinactUser user) {
         @SuppressWarnings({ "unchecked", "rawtypes" })
         final Map<Object, Object> rawParam = (Map) arguments;
         try {

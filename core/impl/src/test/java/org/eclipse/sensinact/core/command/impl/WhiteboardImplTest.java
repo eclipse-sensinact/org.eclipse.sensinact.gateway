@@ -52,7 +52,7 @@ import org.eclipse.sensinact.core.annotation.verb.SetParam.SetSegment;
 import org.eclipse.sensinact.core.annotation.verb.UriParam;
 import org.eclipse.sensinact.core.annotation.verb.UriParam.UriSegment;
 import org.eclipse.sensinact.core.annotation.verb.UserParam;
-import org.eclipse.sensinact.core.authorization.UserInfo;
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.eclipse.sensinact.core.command.AbstractSensinactCommand;
 import org.eclipse.sensinact.core.command.AbstractTwinCommand;
 import org.eclipse.sensinact.core.command.GetLevel;
@@ -299,7 +299,7 @@ public class WhiteboardImplTest {
 
     public static class UserActionTest {
         @ACT(model = "foo", service = "user-actions", resource = "user")
-        public List<Object> user(@ActParam("value") String value, @UserParam UserInfo user,
+        public List<Object> user(@ActParam("value") String value, @UserParam SensinactUser user,
                 @UriParam(UriSegment.PROVIDER) String provider) {
             return Arrays.asList(value, user, provider);
         }
@@ -307,26 +307,26 @@ public class WhiteboardImplTest {
 
     public static class UserParamOnGet {
         @GET(model = "foo", service = "bad", resource = "rc")
-        public String get(@UserParam UserInfo user) {
+        public String get(@UserParam SensinactUser user) {
             return null;
         }
     }
 
     public static class UserParamWithGetParam {
         @GET(model = "foo", service = "bad", resource = "rc")
-        public String get(@UserParam @GetParam(GetSegment.CACHED_VALUE) UserInfo user) {
+        public String get(@UserParam @GetParam(GetSegment.CACHED_VALUE) SensinactUser user) {
             return null;
         }
     }
 
     public static class UserParamOnSet {
         @SET(model = "foo", service = "bad", resource = "rc")
-        public String set(@SetParam(SetSegment.NEW_VALUE) String value, @UserParam UserInfo user) {
+        public String set(@SetParam(SetSegment.NEW_VALUE) String value, @UserParam SensinactUser user) {
             return null;
         }
     }
 
-    public static class UserParamNotUserInfo {
+    public static class UserParamWithWrongType {
         @ACT(model = "foo", service = "bad", resource = "rc")
         public String act(@UserParam String user) {
             return null;
@@ -335,28 +335,28 @@ public class WhiteboardImplTest {
 
     public static class UserParamWithActParam {
         @ACT(model = "foo", service = "bad", resource = "rc")
-        public String act(@UserParam @ActParam("user") UserInfo user) {
+        public String act(@UserParam @ActParam("user") SensinactUser user) {
             return null;
         }
     }
 
     public static class UserParamWithGetParamOnAct {
         @ACT(model = "foo", service = "bad", resource = "rc")
-        public String act(@UserParam @GetParam(GetSegment.CACHED_VALUE) UserInfo user) {
+        public String act(@UserParam @GetParam(GetSegment.CACHED_VALUE) SensinactUser user) {
             return null;
         }
     }
 
     public static class UserParamWithSetParamOnAct {
         @ACT(model = "foo", service = "bad", resource = "rc")
-        public String act(@UserParam @SetParam(SetSegment.NEW_VALUE) UserInfo user) {
+        public String act(@UserParam @SetParam(SetSegment.NEW_VALUE) SensinactUser user) {
             return null;
         }
     }
 
     public static class UserParamWithUriParam {
         @ACT(model = "foo", service = "bad", resource = "rc")
-        public String act(@UserParam @UriParam UserInfo user) {
+        public String act(@UserParam @UriParam SensinactUser user) {
             return null;
         }
     }
@@ -376,8 +376,8 @@ public class WhiteboardImplTest {
                 return null;
             });
 
-            UserInfo bob = mock(UserInfo.class);
-            UserInfo forged = mock(UserInfo.class);
+            SensinactUser bob = mock(SensinactUser.class);
+            SensinactUser forged = mock(SensinactUser.class);
             // Both names the parameter can have, according to the compiler options
             Map<String, Object> params = Map.of("value", "x", "user", forged, "arg1", forged);
             assertEquals(List.of("x", bob, PROVIDER_A), act(PROVIDER_A, svc, "user", r -> r.act(params, bob)));
@@ -390,7 +390,7 @@ public class WhiteboardImplTest {
             Map<Object, String> invalid = Map.of(new UserParamOnGet(), "only supported by ACT methods",
                     new UserParamWithGetParam(), "only supported by ACT methods",
                     new UserParamOnSet(), "only supported by ACT methods",
-                    new UserParamNotUserInfo(), "not of type " + UserInfo.class.getName(),
+                    new UserParamWithWrongType(), "not of type " + SensinactUser.class.getName(),
                     new UserParamWithActParam(), "another parameter annotation",
                     new UserParamWithGetParamOnAct(), "another parameter annotation",
                     new UserParamWithSetParamOnAct(), "another parameter annotation",
@@ -1239,7 +1239,7 @@ public class WhiteboardImplTest {
                 @Override
                 public Promise<String> act(PromiseFactory promiseFactory, String modelPackageUri, String model,
                         String provider, String service, String resource, Map<String, Object> arguments,
-                        UserInfo user) {
+                        SensinactUser user) {
                     return user == null
                             ? super.act(promiseFactory, modelPackageUri, model, provider, service, resource, arguments,
                                     user)
@@ -1258,7 +1258,7 @@ public class WhiteboardImplTest {
             // Test action
             assertEquals(PROVIDER_A, act(PROVIDER_A, svcName, "rc", Map.of()));
             assertEquals(PROVIDER_B, act(PROVIDER_B, svcName, "rc", Map.of()));
-            UserInfo bob = mock(UserInfo.class);
+            SensinactUser bob = mock(SensinactUser.class);
             when(bob.getUserId()).thenReturn("bob");
             assertEquals("bob", act(PROVIDER_A, svcName, "rc", r -> r.act(Map.of(), bob)));
 

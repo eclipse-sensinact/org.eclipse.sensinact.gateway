@@ -40,6 +40,7 @@ import org.eclipse.sensinact.core.annotation.verb.UserParam;
 import org.eclipse.sensinact.core.authorization.Authorizer;
 import org.eclipse.sensinact.core.authorization.NotPermittedException;
 import org.eclipse.sensinact.core.authorization.PermissionLevel;
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.eclipse.sensinact.core.command.AbstractTwinCommand;
 import org.eclipse.sensinact.core.command.GatewayThread;
 import org.eclipse.sensinact.core.model.ValueType;
@@ -519,10 +520,10 @@ public class SessionAuthorizerValueReadTest {
             return "done";
         }
 
-        volatile org.eclipse.sensinact.core.authorization.UserInfo user;
+        volatile SensinactUser user;
 
         @ACT(model = ACT_PROVIDER, service = "svc", resource = "userAction")
-        public void userAction(@UserParam org.eclipse.sensinact.core.authorization.UserInfo user) {
+        public void userAction(@UserParam SensinactUser user) {
             this.user = user;
         }
     }
@@ -591,14 +592,14 @@ public class SessionAuthorizerValueReadTest {
             assertNull(BOB.getPrincipal());
             assertNull(userOfAction(UserInfo.ANONYMOUS, actions));
             final Principal principal = () -> "token";
-            final org.eclipse.sensinact.core.authorization.UserInfo alice = userOfAction(new RequestUser("alice", principal, List.of("admin")), actions);
+            final SensinactUser alice = userOfAction(new RequestUser("alice", principal, List.of("admin")), actions);
             assertEquals("alice", alice.getUserId());
             assertSame(principal, alice.getPrincipal());
             assertTrue(alice.isMemberOfGroup("admin"));
             assertFalse(alice.isAnonymous());
             // It can be given to an authorization engine
             assertInstanceOf(UserInfo.class, alice);
-            final org.eclipse.sensinact.core.authorization.UserInfo carol = userOfAction(new RequestUser("carol", null, null), actions);
+            final SensinactUser carol = userOfAction(new RequestUser("carol", null, null), actions);
             assertEquals("carol", carol.getUserId());
             assertNull(carol.getPrincipal());
             assertEquals(List.of(), carol.getGroups());
@@ -610,7 +611,7 @@ public class SessionAuthorizerValueReadTest {
         }
     }
 
-    private org.eclipse.sensinact.core.authorization.UserInfo userOfAction(UserInfo user, Actions actions) {
+    private SensinactUser userOfAction(UserInfo user, Actions actions) {
         actions.user = new TestUserInfo("not called", true);
         final SensiNactSession session = sessionManager.createNewSession(user);
         try {

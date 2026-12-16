@@ -15,10 +15,12 @@ package org.eclipse.sensinact.northbound.security.api;
 import java.util.Collection;
 import java.util.List;
 
+import org.eclipse.sensinact.core.authorization.SensinactUser;
+
 /**
  * Provides informations about a user of a northbound provider
  */
-public interface UserInfo extends org.eclipse.sensinact.core.authorization.UserInfo {
+public interface UserInfo extends SensinactUser {
 
     /**
      * Unique anonymous user

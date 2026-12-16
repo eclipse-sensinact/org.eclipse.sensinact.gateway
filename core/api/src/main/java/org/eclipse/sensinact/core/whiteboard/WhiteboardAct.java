@@ -14,7 +14,7 @@ package org.eclipse.sensinact.core.whiteboard;
 
 import java.util.Map;
 
-import org.eclipse.sensinact.core.authorization.UserInfo;
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.osgi.util.promise.Promise;
 import org.osgi.util.promise.PromiseFactory;
 
@@ -54,7 +54,7 @@ public interface WhiteboardAct<T> extends WhiteboardHandler {
      * @return A promise, created with the promise factory
      */
     default Promise<T> act(PromiseFactory promiseFactory, String modelPackageUri, String model, String provider,
-            String service, String resource, Map<String, Object> arguments, UserInfo user) {
+            String service, String resource, Map<String, Object> arguments, SensinactUser user) {
         return act(promiseFactory, modelPackageUri, model, provider, service, resource, arguments);
     }
 }

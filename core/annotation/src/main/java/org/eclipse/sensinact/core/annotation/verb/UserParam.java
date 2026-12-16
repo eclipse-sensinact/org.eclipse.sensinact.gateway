@@ -21,7 +21,7 @@ import java.lang.annotation.Target;
  * A parameter annotation used to indicate that the user calling an action
  * should be passed to the {@link ACT} method. The type of the annotated
  * parameter must be
- * <code>org.eclipse.sensinact.core.authorization.UserInfo</code>.
+ * <code>org.eclipse.sensinact.core.authorization.SensinactUser</code>.
  * <p>
  * The value is <code>null</code> when the user is anonymous, or when the action
  * is called without a user. It is never read from the parameters given by the

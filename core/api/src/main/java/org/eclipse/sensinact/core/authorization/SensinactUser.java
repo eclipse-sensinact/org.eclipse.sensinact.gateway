@@ -18,7 +18,7 @@ import java.util.Collection;
 /**
  * Provides informations about a user
  */
-public interface UserInfo {
+public interface SensinactUser {
 
     /**
      * Name of the anonymous group
