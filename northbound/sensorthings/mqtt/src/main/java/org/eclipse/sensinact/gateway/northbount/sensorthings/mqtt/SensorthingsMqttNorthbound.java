@@ -50,6 +50,8 @@ import org.slf4j.LoggerFactory;
 import io.moquette.broker.Server;
 import io.moquette.broker.config.IConfig;
 import io.moquette.broker.config.MemoryConfig;
+import io.moquette.broker.security.PermitAllAuthorizatorPolicy;
+import io.moquette.broker.subscriptions.Topic;
 import io.moquette.interception.AbstractInterceptHandler;
 import io.moquette.interception.messages.InterceptSubscribeMessage;
 import io.moquette.interception.messages.InterceptUnsubscribeMessage;
@@ -144,7 +146,7 @@ public class SensorthingsMqttNorthbound extends AbstractInterceptHandler
 
             IConfig serverConfig = new MemoryConfig(props);
 
-            mqttBroker.startServer(serverConfig, List.of(this));
+            mqttBroker.startServer(serverConfig, List.of(this), null, null, new SubscriptionPolicy());
         } catch (IOException e) {
             executor.shutdownNow();
             executor = null;
@@ -181,8 +183,36 @@ public class SensorthingsMqttNorthbound extends AbstractInterceptHandler
         }
         synchronized (lock) {
             if (subscriptionCounts.merge(topicFilter, 1, (a, b) -> a + b) == 1) {
-                subscriptions.put(topicFilter, SensorthingsMapper.create(topicFilter, mapper, gatewayThread));
+                registerMapper(topicFilter);
             }
+        }
+    }
+
+    private void registerMapper(String topicFilter) {
+        synchronized (lock) {
+            subscriptions.computeIfAbsent(topicFilter,
+                    t -> SensorthingsMapper.create(t, mapper, gatewayThread));
+        }
+    }
+
+    /**
+     * Moquette calls {@link #onSubscribe(InterceptSubscribeMessage)} in another
+     * thread after the SUBACK: the notifications sent in between would be lost.
+     * The read access check is the only hook called before the SUBACK.
+     */
+    private class SubscriptionPolicy extends PermitAllAuthorizatorPolicy {
+
+        @Override
+        public boolean canRead(Topic topic, String user, String client) {
+            if (topic.isValid()) {
+                try {
+                    registerMapper(topic.toString());
+                } catch (RuntimeException e) {
+                    // An unsupported filter must not break the MQTT session
+                    LOG.warn("No mapper available for the topic filter {}", topic, e);
+                }
+            }
+            return true;
         }
     }
 

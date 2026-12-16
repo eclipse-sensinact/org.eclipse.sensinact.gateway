@@ -15,6 +15,7 @@ package org.eclipse.sensinact.gateway.northbound.sensorthings.mqtt.integration;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.net.ConnectException;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import org.eclipse.paho.client.mqttv3.IMqttAsyncClient;
@@ -63,7 +65,11 @@ import org.osgi.test.common.annotation.Property;
 import org.osgi.test.common.annotation.config.WithFactoryConfiguration;
 import org.osgi.util.promise.Promise;
 import org.osgi.util.promise.PromiseFactory;
+import org.slf4j.LoggerFactory;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.UnsynchronizedAppenderBase;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DatabindException;
 import tools.jackson.databind.ObjectMapper;
@@ -188,6 +194,49 @@ public class InsecureMqttNotificationsSensinactTest {
         assertNull(message);
 
         return streams;
+    }
+
+    /**
+     * Moquette calls the subscription listener in a single thread, after the
+     * SUBACK: hold that thread to check that a notification sent before the call is
+     * not lost.
+     */
+    @Test
+    public void testNotificationRightAfterSuback() throws Exception {
+        CountDownLatch blocked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        // The listener logs a warning when it receives a filter with a wildcard
+        UnsynchronizedAppenderBase<ILoggingEvent> blocker = new UnsynchronizedAppenderBase<>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (event.getMessage().contains("contains wildcards")) {
+                    blocked.countDown();
+                    try {
+                        release.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        };
+        Logger logger = (Logger) LoggerFactory
+                .getLogger("org.eclipse.sensinact.gateway.northbount.sensorthings.mqtt.SensorthingsMqttNorthbound");
+        blocker.setContext(logger.getLoggerContext());
+        blocker.start();
+        logger.addAppender(blocker);
+        try {
+            client.subscribe("blocker/#", 0).waitForCompletion(5000);
+            assertTrue(blocked.await(5, TimeUnit.SECONDS), "Subscription listener not blocked");
+
+            client.subscribe("v1.1/Things(suback)/name", 0, listener).waitForCompletion(5000);
+            createResource("suback", "bar", "foobar", 42);
+
+            assertEquals(Map.of("name", "suback"), readMessages(1, Map.class).get(0));
+            assertEquals(1, release.getCount(), "Subscription listener released too early");
+        } finally {
+            release.countDown();
+            logger.detachAppender(blocker);
+        }
     }
 
     @Nested
