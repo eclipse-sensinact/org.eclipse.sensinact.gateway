@@ -1404,6 +1404,9 @@ public class ModelNexus {
             Instant now = Instant.now();
             // unlinkProviders removes the parent from the set
             for (String parent : List.copyOf(parents)) {
+                // A link set in the future must not survive the deletion
+                getOrInitializeResourceMetadata(providers.get(parent).getAdmin(),
+                        ProviderPackage.Literals.PROVIDER__LINKED_PROVIDERS).setTimestamp(now);
                 unlinkProviders(parent, name, now);
             }
             childToParents.remove(name);

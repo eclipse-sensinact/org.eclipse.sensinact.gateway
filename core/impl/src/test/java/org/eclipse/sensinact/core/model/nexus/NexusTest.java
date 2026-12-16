@@ -851,6 +851,46 @@ public class NexusTest {
             assertEquals(List.of(), parent1.getLinkedProviders());
             assertEquals(List.of(), parent2.getLinkedProviders());
         }
+
+        @Test
+        void deleteChildLinkedInTheFuture() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+            String packageUri = EMFUtil.constructPackageUri("TestModel");
+
+            nexus.createModel("TestModel", now);
+            Provider parent = nexus.createProviderInstance("TestModel", "parent", now);
+            nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent", "child", now.plusSeconds(3600));
+
+            nexus.deleteProvider(packageUri, "TestModel", "child");
+            assertEquals(List.of(), parent.getLinkedProviders());
+
+            // The parent must accept the new child without waiting for the future timestamp
+            Provider newChild = nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent", "child", Instant.now());
+            assertEquals(List.of(newChild), parent.getLinkedProviders());
+        }
+
+        @Test
+        void deleteParentAfterChildLinkedInTheFuture() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+            String packageUri = EMFUtil.constructPackageUri("TestModel");
+
+            nexus.createModel("TestModel", now);
+            nexus.createProviderInstance("TestModel", "parent", now);
+            nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent", "child", now.plusSeconds(3600));
+
+            nexus.deleteProvider(packageUri, "TestModel", "child");
+            nexus.deleteProvider(packageUri, "TestModel", "parent");
+
+            assertNull(nexus.getProvider("parent"));
+            Mockito.verify(accumulator).removeProvider(packageUri, "TestModel", "parent");
+        }
     }
 
     @Nested
