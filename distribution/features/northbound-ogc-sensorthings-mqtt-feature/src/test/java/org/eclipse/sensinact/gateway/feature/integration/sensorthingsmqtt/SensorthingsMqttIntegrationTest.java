@@ -18,7 +18,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.net.ConnectException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -75,19 +74,12 @@ class SensorthingsMqttIntegrationTest {
         MqttConnectOptions options = new MqttConnectOptions();
         options.setAutomaticReconnect(true);
         options.setConnectionTimeout(2000);
-        for (int i = 0; i < 5; i++) {
-            try {
+        server.await(() -> {
+            if (!client.isConnected()) {
                 client.connect(options).waitForCompletion(1000);
-            } catch (MqttException e) {
-                if (e.getCause() instanceof ConnectException) {
-                    Thread.sleep(2000);
-                    continue;
-                } else {
-                    throw e;
-                }
             }
-            break;
-        }
+            return client;
+        });
 
         listener = (t, m) -> messages.put(new String(m.getPayload(), StandardCharsets.UTF_8));
 
@@ -128,6 +120,8 @@ class SensorthingsMqttIntegrationTest {
         final String thingId = "temp1~sensor~temperature";
         String topic = "v1.1/Datastreams(" + thingId + ")";
         client.subscribe(topic, 0, listener).waitForCompletion(5000);
+        // The sensor feature is started after the MQTT one
+        server.await(messages::peek);
         final List<Datastream> datastreamUpdates = pollMessages(4, Datastream.class);
         client.unsubscribe(topic).waitForCompletion(2000);
         messages.clear();

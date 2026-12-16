@@ -18,8 +18,22 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpResponse.BodyHandlers;
+import java.time.Duration;
+import java.util.concurrent.Callable;
+import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 public class ServerProcessHandler {
+
+    /**
+     * The features take about 4 seconds to start on an idle machine, but up to 43
+     * were measured on an overloaded one
+     */
+    private static final long READY_TIMEOUT_SECONDS = 60;
 
     /**
      * Server process pointer
@@ -155,6 +169,82 @@ public class ServerProcessHandler {
         }
 
         return null;
+    }
+
+    /**
+     * Retries until the server is ready
+     *
+     * @param attempt Returns <code>null</code> or throws an exception when the
+     *                server is not ready
+     * @return the first non-null result
+     * @throws IOException          Server lost, or not ready in time
+     * @throws InterruptedException Interrupted while waiting
+     */
+    public <T> T await(Callable<T> attempt) throws IOException, InterruptedException {
+        Exception lastError = null;
+        final long start = System.nanoTime();
+        while (System.nanoTime() - start < SECONDS.toNanos(READY_TIMEOUT_SECONDS)) {
+            if (!isAlive()) {
+                throw new IOException("Server process lost", lastError);
+            }
+            try {
+                final T result = attempt.call();
+                if (result != null) {
+                    return result;
+                }
+            } catch (InterruptedException e) {
+                throw e;
+            } catch (Exception e) {
+                lastError = e;
+            }
+            Thread.sleep(500);
+        }
+
+        // The JVM prints its threads in its output, to tell a blocked server from a slow one
+        new ProcessBuilder("kill", "-QUIT", String.valueOf(process.pid())).start().waitFor();
+        Thread.sleep(1000);
+        throw new IOException("Server not ready after " + READY_TIMEOUT_SECONDS + " seconds", lastError);
+    }
+
+    /**
+     * Sends a request until the server gives the expected response
+     *
+     * @param request  Request to send
+     * @param expected Condition on the response
+     * @return the expected response
+     * @throws IOException          Server lost, or not ready in time
+     * @throws InterruptedException Interrupted while waiting
+     */
+    public HttpResponse<String> awaitResponse(HttpRequest request, Predicate<HttpResponse<String>> expected)
+            throws IOException, InterruptedException {
+        final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+        final HttpRequest limited = HttpRequest.newBuilder(request, (name, value) -> true)
+                .timeout(Duration.ofSeconds(10)).build();
+        return await(() -> {
+            final HttpResponse<String> response = client.send(limited, BodyHandlers.ofString());
+            if (!expected.test(response)) {
+                throw new IOException("Unexpected response " + response.statusCode() + ": " + response.body());
+            }
+            return response;
+        });
+    }
+
+    /**
+     * Waits for the shell commands to be available. The shell must be the last
+     * feature of the server.
+     *
+     * @return the output of the <code>lb</code> command
+     * @throws IOException          Server lost, or not ready in time
+     * @throws InterruptedException Interrupted while waiting
+     */
+    public String awaitShellCommands() throws IOException, InterruptedException {
+        return await(() -> {
+            sendCommand("lb");
+            // This bundle provides lb, and is the last one of the list
+            return Stream.of(getOutput().split("START LEVEL"))
+                    .filter(list -> list.matches("(?s).*\\|Active *\\| *1\\|Apache Felix Gogo Command.*")).findFirst()
+                    .orElse(null);
+        });
     }
 
     /**
