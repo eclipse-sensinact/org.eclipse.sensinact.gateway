@@ -66,6 +66,7 @@ import org.eclipse.sensinact.core.notification.impl.NotificationAccumulator;
 import org.eclipse.sensinact.model.core.provider.Admin;
 import org.eclipse.sensinact.model.core.provider.DynamicProvider;
 import org.eclipse.sensinact.model.core.provider.Provider;
+import org.eclipse.sensinact.model.core.provider.ProviderFactory;
 import org.eclipse.sensinact.model.core.provider.ProviderPackage;
 import org.eclipse.sensinact.model.core.provider.Service;
 import org.junit.jupiter.api.AfterEach;
@@ -850,6 +851,57 @@ public class NexusTest {
             assertNull(nexus.getProvider("child"));
             assertEquals(List.of(), parent1.getLinkedProviders());
             assertEquals(List.of(), parent2.getLinkedProviders());
+            for (String parent : List.of("parent1", "parent2")) {
+                Mockito.verify(accumulator).unlink(eq(EMFUtil.constructPackageUri("TestModel")), eq("TestModel"),
+                        eq(parent), eq(List.of()), eq("child"), any());
+            }
+        }
+
+        @Test
+        void deleteParentWithLinkedChild() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+            String packageUri = EMFUtil.constructPackageUri("TestModel");
+
+            nexus.createModel("TestModel", now);
+            nexus.createProviderInstance("TestModel", "parent", now);
+            nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent", "child", now);
+
+            nexus.deleteProvider(packageUri, "TestModel", "parent");
+            assertNull(nexus.getProvider("parent"));
+            assertNotNull(nexus.getProvider("child"));
+
+            // Fails if the child still refers to its deleted parent
+            nexus.deleteProvider(packageUri, "TestModel", "child");
+            assertNull(nexus.getProvider("child"));
+        }
+
+        @Test
+        void deleteParentLinkedBySave() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            nexus.createModel("TestModel", now);
+            Provider child = nexus.createProviderInstance("TestModel", "child", now);
+            Provider parent = ProviderFactory.eINSTANCE.createProvider();
+            parent.setId("parent");
+            nexus.save(parent);
+
+            // Replacing a provider by a dynamic one copies its links without registering them
+            DynamicProvider dynamicParent = ProviderFactory.eINSTANCE.createDynamicProvider();
+            dynamicParent.setId("parent");
+            dynamicParent.setAdmin(ProviderFactory.eINSTANCE.createAdmin());
+            dynamicParent.getLinkedProviders().add(child);
+            nexus.save(dynamicParent);
+            assertEquals(List.of(child), nexus.getProvider("parent").getLinkedProviders());
+
+            nexus.deleteProvider(ProviderPackage.eNS_URI, "DynamicProvider", "parent");
+
+            assertNull(nexus.getProvider("parent"));
+            Mockito.verify(accumulator).removeProvider(ProviderPackage.eNS_URI, "DynamicProvider", "parent");
         }
 
         @Test
