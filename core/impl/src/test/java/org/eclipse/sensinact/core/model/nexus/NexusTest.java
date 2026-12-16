@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -960,7 +961,7 @@ public class NexusTest {
             DynamicProvider dynamicChild = ProviderFactory.eINSTANCE.createDynamicProvider();
             dynamicChild.setId("child");
             dynamicChild.setAdmin(ProviderFactory.eINSTANCE.createAdmin());
-            assertThrows(RuntimeException.class, () -> nexus.save(dynamicChild));
+            assertThrowsExactly(RuntimeException.class, () -> nexus.save(dynamicChild));
 
             assertSame(stored, nexus.getProvider("child"));
             assertEquals(List.of(stored), parent.getLinkedProviders());
