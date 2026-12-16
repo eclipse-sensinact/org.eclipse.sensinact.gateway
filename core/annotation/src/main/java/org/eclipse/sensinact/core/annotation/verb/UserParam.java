@@ -16,12 +16,12 @@ import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
-import java.security.Principal;
 
 /**
  * A parameter annotation used to indicate that the user calling an action
  * should be passed to the {@link ACT} method. The type of the annotated
- * parameter must be {@link Principal}.
+ * parameter must be
+ * <code>org.eclipse.sensinact.core.authorization.UserInfo</code>.
  * <p>
  * The value is <code>null</code> when the user is anonymous, or when the action
  * is called without a user. It is never read from the parameters given by the

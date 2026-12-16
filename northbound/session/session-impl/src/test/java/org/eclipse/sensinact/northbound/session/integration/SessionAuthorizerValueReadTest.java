@@ -14,6 +14,7 @@ package org.eclipse.sensinact.northbound.session.integration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -22,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.security.Principal;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Hashtable;
@@ -517,10 +519,10 @@ public class SessionAuthorizerValueReadTest {
             return "done";
         }
 
-        volatile Principal user;
+        volatile org.eclipse.sensinact.core.authorization.UserInfo user;
 
         @ACT(model = ACT_PROVIDER, service = "svc", resource = "userAction")
-        public void userAction(@UserParam Principal user) {
+        public void userAction(@UserParam org.eclipse.sensinact.core.authorization.UserInfo user) {
             this.user = user;
         }
     }
@@ -528,16 +530,26 @@ public class SessionAuthorizerValueReadTest {
     /** A user that only gives its principal on the thread that created it, as the one of a REST request */
     private static class RequestUser extends TestUserInfo implements PrincipalUserInfo {
         private final Principal principal;
+        private final Collection<String> groups;
         private final Thread requestThread = Thread.currentThread();
 
-        RequestUser(String userId, Principal principal) {
+        RequestUser(String userId, Principal principal, Collection<String> groups) {
             super(userId, true);
             this.principal = principal;
+            this.groups = groups;
         }
 
         @Override
         public Principal getPrincipal() {
             return Thread.currentThread() == requestThread ? principal : null;
+        }
+
+        @Override
+        public Collection<String> getGroups() {
+            if (groups == null) {
+                throw new UnsupportedOperationException();
+            }
+            return Thread.currentThread() == requestThread ? groups : List.of();
         }
     }
 
@@ -575,20 +587,31 @@ public class SessionAuthorizerValueReadTest {
                     () -> session().actOnResource(ACT_PROVIDER, "svc", "nothing", Map.of()));
 
             // The action receives the user of the session
-            assertEquals("bob", userOfAction(BOB, actions).getName());
+            assertSame(BOB, userOfAction(BOB, actions));
+            assertNull(BOB.getPrincipal());
             assertNull(userOfAction(UserInfo.ANONYMOUS, actions));
             final Principal principal = () -> "token";
-            assertSame(principal, userOfAction(new RequestUser("alice", principal), actions));
-            assertEquals("carol", userOfAction(new RequestUser("carol", null), actions).getName());
+            final org.eclipse.sensinact.core.authorization.UserInfo alice = userOfAction(new RequestUser("alice", principal, List.of("admin")), actions);
+            assertEquals("alice", alice.getUserId());
+            assertSame(principal, alice.getPrincipal());
+            assertTrue(alice.isMemberOfGroup("admin"));
+            assertFalse(alice.isAnonymous());
+            // It can be given to an authorization engine
+            assertInstanceOf(UserInfo.class, alice);
+            final org.eclipse.sensinact.core.authorization.UserInfo carol = userOfAction(new RequestUser("carol", null, null), actions);
+            assertEquals("carol", carol.getUserId());
+            assertNull(carol.getPrincipal());
+            assertEquals(List.of(), carol.getGroups());
             final UserAndPrincipal dave = new UserAndPrincipal("dave");
             assertSame(dave, userOfAction(dave, actions));
+            assertSame(dave, dave.getPrincipal());
         } finally {
             reg.unregister();
         }
     }
 
-    private Principal userOfAction(UserInfo user, Actions actions) {
-        actions.user = () -> "not called";
+    private org.eclipse.sensinact.core.authorization.UserInfo userOfAction(UserInfo user, Actions actions) {
+        actions.user = new TestUserInfo("not called", true);
         final SensiNactSession session = sessionManager.createNewSession(user);
         try {
             session.actOnResource(ACT_PROVIDER, "svc", "userAction", Map.of());

@@ -21,7 +21,6 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
 import java.lang.reflect.WildcardType;
-import java.security.Principal;
 import java.time.temporal.Temporal;
 import java.util.AbstractMap;
 import java.util.Arrays;
@@ -39,6 +38,7 @@ import org.eclipse.sensinact.core.annotation.verb.GetParam;
 import org.eclipse.sensinact.core.annotation.verb.SetParam;
 import org.eclipse.sensinact.core.annotation.verb.UriParam;
 import org.eclipse.sensinact.core.annotation.verb.UserParam;
+import org.eclipse.sensinact.core.authorization.UserInfo;
 import org.eclipse.sensinact.core.model.nexus.emf.EMFUtil;
 import org.eclipse.sensinact.core.twin.DefaultTimedValue;
 import org.eclipse.sensinact.core.twin.TimedValue;
@@ -92,9 +92,9 @@ abstract class AbstractResourceMethod implements WhiteboardHandler {
                     throw new IllegalArgumentException("The parameter " + p.getName() + " for method " +
                             method + " is annotated with UserParam, which is only supported by ACT methods");
                 }
-                if(p.getType() != Principal.class) {
+                if(p.getType() != UserInfo.class) {
                     throw new IllegalArgumentException("The parameter " + p.getName() + " for method " +
-                            method + " is annotated with UserParam but is not of type Principal");
+                            method + " is annotated with UserParam but is not of type " + UserInfo.class.getName());
                 }
                 if(Stream.of(UriParam.class, ActParam.class, GetParam.class, SetParam.class)
                         .anyMatch(p::isAnnotationPresent)) {
@@ -378,7 +378,7 @@ abstract class AbstractResourceMethod implements WhiteboardHandler {
 
     protected <A extends Annotation, E extends Enum<E>> Object invoke(String modelPackageUri, String model,
             String provider, String service, String resource, Map<Object, Object> params,
-            Principal user, Class<A> extraArgumentAnnotation, Function<A, E> argNameExtractor) throws Exception {
+            UserInfo user, Class<A> extraArgumentAnnotation, Function<A, E> argNameExtractor) throws Exception {
         Parameter[] parameters = method.getParameters();
         Object[] args = new Object[parameters.length];
         for (int i = 0; i < parameters.length; i++) {

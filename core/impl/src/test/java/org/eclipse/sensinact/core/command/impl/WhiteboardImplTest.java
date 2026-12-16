@@ -22,9 +22,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.lang.reflect.InvocationTargetException;
-import java.security.Principal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -52,6 +52,7 @@ import org.eclipse.sensinact.core.annotation.verb.SetParam.SetSegment;
 import org.eclipse.sensinact.core.annotation.verb.UriParam;
 import org.eclipse.sensinact.core.annotation.verb.UriParam.UriSegment;
 import org.eclipse.sensinact.core.annotation.verb.UserParam;
+import org.eclipse.sensinact.core.authorization.UserInfo;
 import org.eclipse.sensinact.core.command.AbstractSensinactCommand;
 import org.eclipse.sensinact.core.command.AbstractTwinCommand;
 import org.eclipse.sensinact.core.command.GetLevel;
@@ -298,7 +299,7 @@ public class WhiteboardImplTest {
 
     public static class UserActionTest {
         @ACT(model = "foo", service = "user-actions", resource = "user")
-        public List<Object> user(@ActParam("value") String value, @UserParam Principal user,
+        public List<Object> user(@ActParam("value") String value, @UserParam UserInfo user,
                 @UriParam(UriSegment.PROVIDER) String provider) {
             return Arrays.asList(value, user, provider);
         }
@@ -306,26 +307,26 @@ public class WhiteboardImplTest {
 
     public static class UserParamOnGet {
         @GET(model = "foo", service = "bad", resource = "rc")
-        public String get(@UserParam Principal user) {
+        public String get(@UserParam UserInfo user) {
             return null;
         }
     }
 
     public static class UserParamWithGetParam {
         @GET(model = "foo", service = "bad", resource = "rc")
-        public String get(@UserParam @GetParam(GetSegment.CACHED_VALUE) Principal user) {
+        public String get(@UserParam @GetParam(GetSegment.CACHED_VALUE) UserInfo user) {
             return null;
         }
     }
 
     public static class UserParamOnSet {
         @SET(model = "foo", service = "bad", resource = "rc")
-        public String set(@SetParam(SetSegment.NEW_VALUE) String value, @UserParam Principal user) {
+        public String set(@SetParam(SetSegment.NEW_VALUE) String value, @UserParam UserInfo user) {
             return null;
         }
     }
 
-    public static class UserParamNotPrincipal {
+    public static class UserParamNotUserInfo {
         @ACT(model = "foo", service = "bad", resource = "rc")
         public String act(@UserParam String user) {
             return null;
@@ -334,28 +335,28 @@ public class WhiteboardImplTest {
 
     public static class UserParamWithActParam {
         @ACT(model = "foo", service = "bad", resource = "rc")
-        public String act(@UserParam @ActParam("user") Principal user) {
+        public String act(@UserParam @ActParam("user") UserInfo user) {
             return null;
         }
     }
 
     public static class UserParamWithGetParamOnAct {
         @ACT(model = "foo", service = "bad", resource = "rc")
-        public String act(@UserParam @GetParam(GetSegment.CACHED_VALUE) Principal user) {
+        public String act(@UserParam @GetParam(GetSegment.CACHED_VALUE) UserInfo user) {
             return null;
         }
     }
 
     public static class UserParamWithSetParamOnAct {
         @ACT(model = "foo", service = "bad", resource = "rc")
-        public String act(@UserParam @SetParam(SetSegment.NEW_VALUE) Principal user) {
+        public String act(@UserParam @SetParam(SetSegment.NEW_VALUE) UserInfo user) {
             return null;
         }
     }
 
     public static class UserParamWithUriParam {
         @ACT(model = "foo", service = "bad", resource = "rc")
-        public String act(@UserParam @UriParam Principal user) {
+        public String act(@UserParam @UriParam UserInfo user) {
             return null;
         }
     }
@@ -375,8 +376,8 @@ public class WhiteboardImplTest {
                 return null;
             });
 
-            Principal bob = () -> "bob";
-            Principal forged = () -> "admin";
+            UserInfo bob = mock(UserInfo.class);
+            UserInfo forged = mock(UserInfo.class);
             // Both names the parameter can have, according to the compiler options
             Map<String, Object> params = Map.of("value", "x", "user", forged, "arg1", forged);
             assertEquals(List.of("x", bob, PROVIDER_A), act(PROVIDER_A, svc, "user", r -> r.act(params, bob)));
@@ -389,7 +390,7 @@ public class WhiteboardImplTest {
             Map<Object, String> invalid = Map.of(new UserParamOnGet(), "only supported by ACT methods",
                     new UserParamWithGetParam(), "only supported by ACT methods",
                     new UserParamOnSet(), "only supported by ACT methods",
-                    new UserParamNotPrincipal(), "not of type Principal",
+                    new UserParamNotUserInfo(), "not of type " + UserInfo.class.getName(),
                     new UserParamWithActParam(), "another parameter annotation",
                     new UserParamWithGetParamOnAct(), "another parameter annotation",
                     new UserParamWithSetParamOnAct(), "another parameter annotation",
@@ -1238,11 +1239,11 @@ public class WhiteboardImplTest {
                 @Override
                 public Promise<String> act(PromiseFactory promiseFactory, String modelPackageUri, String model,
                         String provider, String service, String resource, Map<String, Object> arguments,
-                        Principal user) {
+                        UserInfo user) {
                     return user == null
                             ? super.act(promiseFactory, modelPackageUri, model, provider, service, resource, arguments,
                                     user)
-                            : promiseFactory.resolved(user.getName());
+                            : promiseFactory.resolved(user.getUserId());
                 }
             };
 
@@ -1257,7 +1258,9 @@ public class WhiteboardImplTest {
             // Test action
             assertEquals(PROVIDER_A, act(PROVIDER_A, svcName, "rc", Map.of()));
             assertEquals(PROVIDER_B, act(PROVIDER_B, svcName, "rc", Map.of()));
-            assertEquals("bob", act(PROVIDER_A, svcName, "rc", r -> r.act(Map.of(), () -> "bob")));
+            UserInfo bob = mock(UserInfo.class);
+            when(bob.getUserId()).thenReturn("bob");
+            assertEquals("bob", act(PROVIDER_A, svcName, "rc", r -> r.act(Map.of(), bob)));
 
             // Other kinds of access must fail
             assertThrows(IllegalArgumentException.class, () -> getValue(PROVIDER_A, svcName, "rc", String.class));

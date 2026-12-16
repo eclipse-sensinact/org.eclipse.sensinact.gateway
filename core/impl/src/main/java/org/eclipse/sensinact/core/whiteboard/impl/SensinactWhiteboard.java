@@ -22,7 +22,6 @@ import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.security.Principal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -50,6 +49,7 @@ import org.eclipse.sensinact.core.annotation.verb.GET;
 import org.eclipse.sensinact.core.annotation.verb.GET.GETs;
 import org.eclipse.sensinact.core.annotation.verb.SET;
 import org.eclipse.sensinact.core.annotation.verb.SET.SETs;
+import org.eclipse.sensinact.core.authorization.UserInfo;
 import org.eclipse.sensinact.core.command.AbstractSensinactCommand;
 import org.eclipse.sensinact.core.command.GatewayThread;
 import org.eclipse.sensinact.core.metrics.IMetricTimer;
@@ -651,7 +651,7 @@ public class SensinactWhiteboard {
     }
 
     public Promise<Object> act(String modelPackageUri, String model, String provider, String service, String resource,
-            Map<String, Object> arguments, Principal user) {
+            Map<String, Object> arguments, UserInfo user) {
 
         final RegistryKey key = new RegistryKey(modelPackageUri, model, service, resource);
         final Optional<WhiteboardContext<WhiteboardAct<?>>> opt = lookupContext(key, provider, actMethodRegistry);

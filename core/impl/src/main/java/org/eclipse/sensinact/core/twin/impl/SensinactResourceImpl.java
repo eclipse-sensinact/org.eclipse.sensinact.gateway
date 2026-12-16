@@ -12,7 +12,6 @@
 **********************************************************************/
 package org.eclipse.sensinact.core.twin.impl;
 
-import java.security.Principal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -24,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.emf.ecore.EOperation;
 import org.eclipse.emf.ecore.EStructuralFeature;
 import org.eclipse.emf.ecore.ETypedElement;
+import org.eclipse.sensinact.core.authorization.UserInfo;
 import org.eclipse.sensinact.core.command.GetLevel;
 import org.eclipse.sensinact.core.command.impl.CommandScopedImpl;
 import org.eclipse.sensinact.core.model.ResourceType;
@@ -300,7 +300,7 @@ public class SensinactResourceImpl extends CommandScopedImpl implements Sensinac
     }
 
     @Override
-    public Promise<Object> act(Map<String, Object> parameters, Principal user) {
+    public Promise<Object> act(Map<String, Object> parameters, UserInfo user) {
         checkValid();
         if (getResourceType() != ResourceType.ACTION) {
             throw new UnsupportedOperationException(

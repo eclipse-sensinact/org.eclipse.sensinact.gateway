@@ -12,11 +12,11 @@
 **********************************************************************/
 package org.eclipse.sensinact.core.twin;
 
-import java.security.Principal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import org.eclipse.sensinact.core.authorization.UserInfo;
 import org.eclipse.sensinact.core.command.CommandScoped;
 import org.eclipse.sensinact.core.command.GetLevel;
 import org.eclipse.sensinact.core.model.ResourceType;
@@ -263,7 +263,7 @@ public interface SensinactResource extends CommandScoped {
      *             unknown. The default implementation ignores it.
      * @return
      */
-    default Promise<Object> act(Map<String, Object> parameters, Principal user) {
+    default Promise<Object> act(Map<String, Object> parameters, UserInfo user) {
         return act(parameters);
     }
 
