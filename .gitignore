@@ -27,6 +27,7 @@ webclient/dist
 
 # MQTT tests
 .moquette_uuid
+.lck
 
 # local env files
 .env.local
