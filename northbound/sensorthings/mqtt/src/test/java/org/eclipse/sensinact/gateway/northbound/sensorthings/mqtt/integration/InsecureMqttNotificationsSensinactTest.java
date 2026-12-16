@@ -24,19 +24,26 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 import org.eclipse.paho.client.mqttv3.IMqttAsyncClient;
+import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken;
 import org.eclipse.paho.client.mqttv3.IMqttMessageListener;
 import org.eclipse.paho.client.mqttv3.MqttAsyncClient;
+import org.eclipse.paho.client.mqttv3.MqttCallback;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.MqttException;
+import org.eclipse.paho.client.mqttv3.MqttMessage;
 import org.eclipse.sensinact.core.command.AbstractSensinactCommand;
 import org.eclipse.sensinact.core.command.GatewayThread;
 import org.eclipse.sensinact.core.model.SensinactModelManager;
@@ -93,6 +100,8 @@ public class InsecureMqttNotificationsSensinactTest {
     private IMqttMessageListener listener;
 
     private ObjectMapper mapper;
+
+    private int lastValue;
 
     @BeforeEach
     void start() throws Exception {
@@ -197,46 +206,302 @@ public class InsecureMqttNotificationsSensinactTest {
     }
 
     /**
-     * Moquette calls the subscription listener in a single thread, after the
-     * SUBACK: hold that thread to check that a notification sent before the call is
-     * not lost.
+     * Moquette calls the subscription listener in a single thread: hold that thread
+     * to control when the listener is called.
      */
-    @Test
-    public void testNotificationRightAfterSuback() throws Exception {
-        CountDownLatch blocked = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
+    private class ListenerHold implements AutoCloseable {
+
+        private final Semaphore held = new Semaphore(0);
+        private final Semaphore release = new Semaphore(0);
+        private final Logger logger = (Logger) LoggerFactory
+                .getLogger("org.eclipse.sensinact.gateway.northbount.sensorthings.mqtt.SensorthingsMqttNorthbound");
         // The listener logs a warning when it receives a filter with a wildcard
-        UnsynchronizedAppenderBase<ILoggingEvent> blocker = new UnsynchronizedAppenderBase<>() {
+        private final UnsynchronizedAppenderBase<ILoggingEvent> blocker = new UnsynchronizedAppenderBase<>() {
             @Override
             protected void append(ILoggingEvent event) {
                 if (event.getMessage().contains("contains wildcards")) {
-                    blocked.countDown();
+                    held.release();
                     try {
-                        release.await(30, TimeUnit.SECONDS);
+                        release.tryAcquire(30, TimeUnit.SECONDS);
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
                 }
             }
         };
-        Logger logger = (Logger) LoggerFactory
-                .getLogger("org.eclipse.sensinact.gateway.northbount.sensorthings.mqtt.SensorthingsMqttNorthbound");
-        blocker.setContext(logger.getLoggerContext());
-        blocker.start();
-        logger.addAppender(blocker);
-        try {
+
+        ListenerHold() {
+            blocker.setContext(logger.getLoggerContext());
+            blocker.start();
+            logger.addAppender(blocker);
+        }
+
+        /**
+         * Holds the thread once it has handled the previous events
+         */
+        void request() throws MqttException {
             client.subscribe("blocker/#", 0).waitForCompletion(5000);
-            assertTrue(blocked.await(5, TimeUnit.SECONDS), "Subscription listener not blocked");
+        }
+
+        void await() throws InterruptedException {
+            assertTrue(held.tryAcquire(10, TimeUnit.SECONDS), "Subscription listener not held");
+        }
+
+        void release() {
+            release.release();
+        }
+
+        @Override
+        public void close() {
+            release.release(100);
+            logger.detachAppender(blocker);
+        }
+    }
+
+    /**
+     * Waits for the listener to handle all the previous events
+     */
+    private void flushListener() throws Exception {
+        try (ListenerHold hold = new ListenerHold()) {
+            hold.request();
+            hold.await();
+        }
+    }
+
+    @Test
+    public void testNotificationRightAfterSuback() throws Exception {
+        try (ListenerHold hold = new ListenerHold()) {
+            hold.request();
+            hold.await();
 
             client.subscribe("v1.1/Things(suback)/name", 0, listener).waitForCompletion(5000);
             createResource("suback", "bar", "foobar", 42);
 
             assertEquals(Map.of("name", "suback"), readMessages(1, Map.class).get(0));
-            assertEquals(1, release.getCount(), "Subscription listener released too early");
-        } finally {
-            release.countDown();
-            logger.detachAppender(blocker);
         }
+    }
+
+    /**
+     * Ends the subscription of a client
+     */
+    private interface SubscriptionEnd {
+        void end(MqttAsyncClient client, String topic) throws Exception;
+    }
+
+    private final List<MqttAsyncClient> otherClients = new ArrayList<>();
+
+    @AfterEach
+    void closeOtherClients() {
+        for (MqttAsyncClient c : otherClients) {
+            try {
+                if (c.isConnected()) {
+                    c.disconnect(0).waitForCompletion(5000);
+                }
+                c.close(true);
+            } catch (MqttException e) {
+                // Already being closed by the broker
+            }
+        }
+    }
+
+    private MqttAsyncClient newClient(String clientId, BlockingQueue<String> received) throws MqttException {
+        MqttAsyncClient c = new MqttAsyncClient(getMqttURL(), clientId, null);
+        otherClients.add(c);
+        c.setCallback(new MqttCallback() {
+            @Override
+            public void messageArrived(String topic, MqttMessage message) {
+                received.add(new String(message.getPayload(), StandardCharsets.UTF_8));
+            }
+
+            @Override
+            public void deliveryComplete(IMqttDeliveryToken token) {
+            }
+
+            @Override
+            public void connectionLost(Throwable cause) {
+            }
+        });
+        return c;
+    }
+
+    private void connect(MqttAsyncClient c, boolean cleanSession) throws MqttException {
+        MqttConnectOptions options = new MqttConnectOptions();
+        options.setCleanSession(cleanSession);
+        c.connect(options).waitForCompletion(5000);
+    }
+
+    /**
+     * Moquette closes the connection if the SUBSCRIBE arrives before it has finished
+     * to handle the CONNECT: try again in that case
+     */
+    private MqttAsyncClient subscribe(String clientId, boolean cleanSession, String topic,
+            BlockingQueue<String> received) throws MqttException {
+        for (int i = 0;; i++) {
+            MqttAsyncClient c = newClient(clientId, received);
+            connect(c, cleanSession);
+            try {
+                c.subscribe(topic, 0).waitForCompletion(5000);
+                return c;
+            } catch (MqttException e) {
+                if (i == 5) {
+                    throw e;
+                }
+            }
+        }
+    }
+
+    /**
+     * A topic with its own mapper, notified of each value
+     */
+    private String topic(String id) {
+        return "v1.1/Observations?$select=result," + id;
+    }
+
+    /**
+     * Updates the resource and waits for the notifications
+     */
+    private void publish(Map<String, BlockingQueue<String>> receivers) throws Exception {
+        createResource("leak", "bar", "foobar", ++lastValue);
+        String expected = "{\"result\":" + lastValue + "}";
+        for (Map.Entry<String, BlockingQueue<String>> receiver : receivers.entrySet()) {
+            String message;
+            do {
+                message = receiver.getValue().poll(5, TimeUnit.SECONDS);
+                assertNotNull(message, receiver.getKey() + " not notified of " + lastValue);
+            } while (!expected.equals(message));
+        }
+    }
+
+    /**
+     * Records the topics published by the broker, with or without a subscriber
+     */
+    private class PublicationRecorder extends UnsynchronizedAppenderBase<ILoggingEvent> implements AutoCloseable {
+
+        private final Set<String> published = ConcurrentHashMap.newKeySet();
+        private final Logger logger = (Logger) LoggerFactory.getLogger("io.moquette.broker.PostOffice");
+
+        PublicationRecorder() throws MqttException {
+            client.subscribe(topic("witness"), 0, listener).waitForCompletion(5000);
+            setContext(logger.getLoggerContext());
+            start();
+            logger.addAppender(this);
+        }
+
+        @Override
+        protected void append(ILoggingEvent event) {
+            if (event.getMessage().startsWith("Sending internal PUBLISH message")) {
+                published.add(String.valueOf(event.getArgumentArray()[0]));
+            }
+        }
+
+        /**
+         * The notifications are handled in order by a single thread: those of the first
+         * update are all published once the second one is received.
+         */
+        Set<String> getPublished() throws Exception {
+            published.clear();
+            publish(Map.of("witness", messages));
+            publish(Map.of("witness", messages));
+            return Set.copyOf(published);
+        }
+
+        @Override
+        public void close() {
+            logger.detachAppender(this);
+        }
+    }
+
+    /**
+     * Nothing must be published for a subscription which has ended, even without an
+     * UNSUBSCRIBE. The other ones must still be notified once the ended ones have
+     * been removed.
+     */
+    @Test
+    public void testSubscriptionsCleanup() throws Exception {
+        // Subscriptions to keep, older than the ended ones
+        Map<String, BlockingQueue<String>> kept = new HashMap<>();
+
+        // UNSUBSCRIBE from a client which is not the subscriber
+        kept.put("stranger", new LinkedBlockingQueue<>());
+        subscribe("stranger", true, topic("stranger"), kept.get("stranger"));
+        client.unsubscribe(topic("stranger")).waitForCompletion(5000);
+
+        // UNSUBSCRIBE handled after the SUBACK of a new subscription
+        for (String id : List.of("same", "other")) {
+            kept.put(id, new LinkedBlockingQueue<>());
+            MqttAsyncClient previous = subscribe(id, true, topic(id), kept.get(id));
+            MqttAsyncClient next = "same".equals(id) ? previous
+                    : subscribe("other-next", true, topic("unused"), kept.get(id));
+            flushListener();
+            try (ListenerHold hold = new ListenerHold()) {
+                hold.request();
+                hold.await();
+                previous.unsubscribe(topic(id)).waitForCompletion(5000);
+                hold.request();
+                next.subscribe(topic(id), 0).waitForCompletion(5000);
+                hold.release();
+                hold.await();
+                publish(Map.of(id, kept.get(id)));
+            }
+        }
+
+        // New subscription of a client which takes over its previous connection
+        kept.put("again", new LinkedBlockingQueue<>());
+        subscribe("again", true, topic("again"), new LinkedBlockingQueue<>());
+        subscribe("again", true, topic("again"), kept.get("again"));
+
+        // Persistent session resumed before the end of its connection is handled
+        kept.put("late", new LinkedBlockingQueue<>());
+        MqttAsyncClient late = subscribe("late", false, topic("late"), kept.get("late"));
+        try (ListenerHold hold = new ListenerHold()) {
+            hold.request();
+            hold.await();
+            late.disconnect().waitForCompletion(5000);
+            connect(late, false);
+        }
+        flushListener();
+        publish(kept);
+
+        Map<String, SubscriptionEnd> ends = Map.of( //
+                "disconnect", (c, t) -> c.disconnect().waitForCompletion(5000), //
+                "lost", (c, t) -> c.disconnectForcibly(0, 0, false), //
+                "takeover", (c, t) -> connect(newClient(c.getClientId(), new LinkedBlockingQueue<>()), true), //
+                "unsubscribe", (c, t) -> {
+                    c.subscribe(t, 0).waitForCompletion(5000);
+                    c.unsubscribe(t).waitForCompletion(5000);
+                });
+        BlockingQueue<String> resumed = new LinkedBlockingQueue<>();
+        MqttAsyncClient toResume = null;
+        Set<String> ended = new HashSet<>();
+        try (PublicationRecorder recorder = new PublicationRecorder()) {
+            for (boolean cleanSession : List.of(true, false)) {
+                for (Map.Entry<String, SubscriptionEnd> e : ends.entrySet()) {
+                    String id = e.getKey() + "-" + cleanSession;
+                    MqttAsyncClient c = subscribe(id, cleanSession, topic(id), resumed);
+                    ended.add(topic(id));
+                    assertTrue(recorder.getPublished().contains(topic(id)), id + ": not published");
+                    e.getValue().end(c, topic(id));
+                    if ("disconnect-false".equals(id)) {
+                        toResume = c;
+                    }
+                }
+            }
+
+            Instant deadline = Instant.now().plusSeconds(30);
+            Set<String> leaks;
+            do {
+                Thread.sleep(500);
+                leaks = new HashSet<>(recorder.getPublished());
+                leaks.retainAll(ended);
+            } while (!leaks.isEmpty() && Instant.now().isBefore(deadline));
+            assertEquals(Set.of(), leaks, "Still published");
+        }
+
+        publish(kept);
+
+        // The client does not send again the subscriptions of a persistent session
+        connect(toResume, false);
+        publish(Map.of("resumed", resumed));
     }
 
     @Nested
