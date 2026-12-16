@@ -831,6 +831,26 @@ public class NexusTest {
             nexus.unlinkProviders("testprovider", "testproviderNew", Instant.now());
             assertEquals(1, provider.getLinkedProviders().size());
         }
+
+        @Test
+        void deleteChildWithTwoParents() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            nexus.createModel("TestModel", now);
+            Provider parent1 = nexus.createProviderInstance("TestModel", "parent1", now);
+            Provider parent2 = nexus.createProviderInstance("TestModel", "parent2", now);
+            nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent1", "child", now);
+            nexus.linkProviders("parent2", "child", now);
+
+            nexus.deleteProvider(EMFUtil.constructPackageUri("TestModel"), "TestModel", "child");
+
+            assertNull(nexus.getProvider("child"));
+            assertEquals(List.of(), parent1.getLinkedProviders());
+            assertEquals(List.of(), parent2.getLinkedProviders());
+        }
     }
 
     @Nested

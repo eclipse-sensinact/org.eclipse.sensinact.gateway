@@ -1402,7 +1402,8 @@ public class ModelNexus {
         Set<String> parents = childToParents.get(name);
         if (parents != null) {
             Instant now = Instant.now();
-            for (String parent : parents) {
+            // unlinkProviders removes the parent from the set
+            for (String parent : List.copyOf(parents)) {
                 unlinkProviders(parent, name, now);
             }
             childToParents.remove(name);
