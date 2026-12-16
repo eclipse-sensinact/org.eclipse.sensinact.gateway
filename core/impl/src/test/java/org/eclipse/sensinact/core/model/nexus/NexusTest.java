@@ -51,6 +51,7 @@ import org.eclipse.emf.ecore.EClassifier;
 import org.eclipse.emf.ecore.EPackage;
 import org.eclipse.emf.ecore.EReference;
 import org.eclipse.emf.ecore.EStructuralFeature;
+import org.eclipse.emf.ecore.EcoreFactory;
 import org.eclipse.emf.ecore.EcorePackage;
 import org.eclipse.emf.ecore.resource.ContentHandler;
 import org.eclipse.emf.ecore.resource.Resource;
@@ -930,6 +931,39 @@ public class NexusTest {
             assertNotNull(parent.getAdmin());
             nexus.deleteProvider(EMFUtil.constructPackageUri("TestModel"), "TestModel", "child");
             assertEquals(List.of(), parent.getLinkedProviders());
+        }
+
+        @Test
+        void failedMergeKeepsStoredProvider() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            EPackage customPackage = EcoreFactory.eINSTANCE.createEPackage();
+            customPackage.setName("custom");
+            customPackage.setNsURI("https://example.org/custom");
+            EClass customAdmin = EcoreFactory.eINSTANCE.createEClass();
+            customAdmin.setName("CustomAdmin");
+            customAdmin.getESuperTypes().add(ProviderPackage.Literals.ADMIN);
+            customPackage.getEClassifiers().add(customAdmin);
+
+            nexus.createModel("TestModel", now);
+            Provider parent = nexus.createProviderInstance("TestModel", "parent", now);
+            Provider child = ProviderFactory.eINSTANCE.createProvider();
+            child.setId("child");
+            child.setAdmin((Admin) EcoreUtil.create(customAdmin));
+            nexus.save(child);
+            nexus.linkProviders("parent", "child", now);
+            Provider stored = nexus.getProvider("child");
+
+            // The default admin service cannot replace the custom one
+            DynamicProvider dynamicChild = ProviderFactory.eINSTANCE.createDynamicProvider();
+            dynamicChild.setId("child");
+            dynamicChild.setAdmin(ProviderFactory.eINSTANCE.createAdmin());
+            assertThrows(RuntimeException.class, () -> nexus.save(dynamicChild));
+
+            assertSame(stored, nexus.getProvider("child"));
+            assertEquals(List.of(stored), parent.getLinkedProviders());
         }
 
         @Test

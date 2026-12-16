@@ -1439,24 +1439,29 @@ public class ModelNexus {
             // replace the original
             DynamicProvider dynamicProvider = (DynamicProvider) EcoreUtil.create(provider.eClass());
             // Setting a service moves it: use a copy to keep the original intact if the save
-            // is refused. The copy of a link to itself would refer to the copy
+            // is refused. The links come from the original, as the copy would remap a link to
+            // itself: the update of the parents below redirects it
             Provider copy = EcoreUtil.copy(original);
             for (EStructuralFeature feature : original.eClass().getEAllStructuralFeatures()) {
                 Provider source = feature == ProviderPackage.Literals.PROVIDER__LINKED_PROVIDERS ? original : copy;
                 dynamicProvider.eSet(feature, source.eGet(feature));
             }
-            // compareAndSet never updates the model of the admin service
+            // compareAndSet never updates the model of the admin service. This change of model
+            // is not notified
             dynamicProvider.getAdmin().setModelPackageUri(provider.eClass().getEPackage().getNsURI());
             dynamicProvider.getAdmin().setModel(EMFUtil.getModelName(provider.eClass()));
-            providers.put(id, dynamicProvider);
-            // The parents still refer to the replaced object
-            for (String parent : childToParents.getOrDefault(id, Set.of())) {
-                Collections.replaceAll(providers.get(parent).getLinkedProviders(), original, dynamicProvider);
-            }
             original = dynamicProvider;
         }
 
         EMFCompareUtil.compareAndSet(provider, original, notificationAccumulator.get());
+
+        // Replace the stored provider last, to keep it if its replacement is refused
+        Provider replaced = providers.put(id, original);
+        if (replaced != original) {
+            for (String parent : childToParents.getOrDefault(id, Set.of())) {
+                Collections.replaceAll(providers.get(parent).getLinkedProviders(), replaced, original);
+            }
+        }
 
         return EcoreUtil.copy(original);
     }
