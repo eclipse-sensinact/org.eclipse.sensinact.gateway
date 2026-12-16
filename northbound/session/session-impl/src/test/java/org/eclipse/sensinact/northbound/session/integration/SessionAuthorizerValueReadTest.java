@@ -16,9 +16,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.security.Principal;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -32,6 +34,7 @@ import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 
 import org.eclipse.sensinact.core.annotation.verb.ACT;
+import org.eclipse.sensinact.core.annotation.verb.UserParam;
 import org.eclipse.sensinact.core.authorization.Authorizer;
 import org.eclipse.sensinact.core.authorization.NotPermittedException;
 import org.eclipse.sensinact.core.authorization.PermissionLevel;
@@ -51,6 +54,7 @@ import org.eclipse.sensinact.gateway.geojson.GeoJsonObject;
 import org.eclipse.sensinact.northbound.security.api.AuthorizationEngine;
 import org.eclipse.sensinact.northbound.security.api.PreAuthorizer;
 import org.eclipse.sensinact.northbound.security.api.PreAuthorizer.PreAuth;
+import org.eclipse.sensinact.northbound.security.api.PrincipalUserInfo;
 import org.eclipse.sensinact.northbound.security.api.UserInfo;
 import org.eclipse.sensinact.northbound.session.NotFoundException;
 import org.eclipse.sensinact.northbound.session.ResourceDescription;
@@ -512,6 +516,40 @@ public class SessionAuthorizerValueReadTest {
             calls.add(HIDDEN_ACTION);
             return "done";
         }
+
+        volatile Principal user;
+
+        @ACT(model = ACT_PROVIDER, service = "svc", resource = "userAction")
+        public void userAction(@UserParam Principal user) {
+            this.user = user;
+        }
+    }
+
+    /** A user that only gives its principal on the thread that created it, as the one of a REST request */
+    private static class RequestUser extends TestUserInfo implements PrincipalUserInfo {
+        private final Principal principal;
+        private final Thread requestThread = Thread.currentThread();
+
+        RequestUser(String userId, Principal principal) {
+            super(userId, true);
+            this.principal = principal;
+        }
+
+        @Override
+        public Principal getPrincipal() {
+            return Thread.currentThread() == requestThread ? principal : null;
+        }
+    }
+
+    private static class UserAndPrincipal extends TestUserInfo implements Principal {
+        UserAndPrincipal(String userId) {
+            super(userId, true);
+        }
+
+        @Override
+        public String getName() {
+            return getUserId();
+        }
     }
 
     @Test
@@ -535,8 +573,28 @@ public class SessionAuthorizerValueReadTest {
             assertEquals(List.of("action"), actions.calls);
             assertThrows(NotFoundException.class,
                     () -> session().actOnResource(ACT_PROVIDER, "svc", "nothing", Map.of()));
+
+            // The action receives the user of the session
+            assertEquals("bob", userOfAction(BOB, actions).getName());
+            assertNull(userOfAction(UserInfo.ANONYMOUS, actions));
+            final Principal principal = () -> "token";
+            assertSame(principal, userOfAction(new RequestUser("alice", principal), actions));
+            assertEquals("carol", userOfAction(new RequestUser("carol", null), actions).getName());
+            final UserAndPrincipal dave = new UserAndPrincipal("dave");
+            assertSame(dave, userOfAction(dave, actions));
         } finally {
             reg.unregister();
+        }
+    }
+
+    private Principal userOfAction(UserInfo user, Actions actions) {
+        actions.user = () -> "not called";
+        final SensiNactSession session = sessionManager.createNewSession(user);
+        try {
+            session.actOnResource(ACT_PROVIDER, "svc", "userAction", Map.of());
+            return actions.user;
+        } finally {
+            session.expire();
         }
     }
 

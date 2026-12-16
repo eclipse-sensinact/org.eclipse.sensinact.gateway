@@ -21,6 +21,7 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
 import java.lang.reflect.WildcardType;
+import java.security.Principal;
 import java.time.temporal.Temporal;
 import java.util.AbstractMap;
 import java.util.Arrays;
@@ -34,7 +35,10 @@ import java.util.function.Function;
 import java.util.stream.Stream;
 
 import org.eclipse.sensinact.core.annotation.verb.ActParam;
+import org.eclipse.sensinact.core.annotation.verb.GetParam;
+import org.eclipse.sensinact.core.annotation.verb.SetParam;
 import org.eclipse.sensinact.core.annotation.verb.UriParam;
+import org.eclipse.sensinact.core.annotation.verb.UserParam;
 import org.eclipse.sensinact.core.model.nexus.emf.EMFUtil;
 import org.eclipse.sensinact.core.twin.DefaultTimedValue;
 import org.eclipse.sensinact.core.twin.TimedValue;
@@ -83,7 +87,23 @@ abstract class AbstractResourceMethod implements WhiteboardHandler {
         Function<Object, Object>[] converters = new Function[parameters.length];
         for (int i = 0; i < parameters.length; i++) {
             Parameter p = parameters[i];
-            if(p.isAnnotationPresent(UriParam.class)) {
+            if(p.isAnnotationPresent(UserParam.class)) {
+                if(!acceptsUser()) {
+                    throw new IllegalArgumentException("The parameter " + p.getName() + " for method " +
+                            method + " is annotated with UserParam, which is only supported by ACT methods");
+                }
+                if(p.getType() != Principal.class) {
+                    throw new IllegalArgumentException("The parameter " + p.getName() + " for method " +
+                            method + " is annotated with UserParam but is not of type Principal");
+                }
+                if(Stream.of(UriParam.class, ActParam.class, GetParam.class, SetParam.class)
+                        .anyMatch(p::isAnnotationPresent)) {
+                    throw new IllegalArgumentException("The parameter " + p.getName() + " for method " +
+                            method + " is annotated with UserParam as well as another parameter annotation " +
+                            Arrays.toString(p.getAnnotations()));
+                }
+                converters[i] = Function.identity();
+            } else if(p.isAnnotationPresent(UriParam.class)) {
                 if(!p.getType().isAssignableFrom(String.class)) {
                     throw new IllegalArgumentException("The parameter " + p.getName() + " for method " +
                             method + " is annotated with UriParam but is not compatible with type String");
@@ -151,6 +171,14 @@ abstract class AbstractResourceMethod implements WhiteboardHandler {
      * @return
      */
     protected abstract boolean isAnnotatedParam(Parameter param);
+
+    /**
+     * Can this kind of method receive the calling user with {@link UserParam}.
+     * Called by the constructor.
+     */
+    protected boolean acceptsUser() {
+        return false;
+    }
 
     /**
      * Validate a parameter
@@ -257,7 +285,8 @@ abstract class AbstractResourceMethod implements WhiteboardHandler {
      * Returns the list of parameters of the invoked method
      */
     public List<Entry<String, Class<?>>> getNamedParameterTypes() {
-        return Arrays.stream(method.getParameters()).filter(p -> !p.isAnnotationPresent(UriParam.class)).map(
+        return Arrays.stream(method.getParameters()).filter(p -> !p.isAnnotationPresent(UriParam.class)
+                && !p.isAnnotationPresent(UserParam.class)).map(
                 p -> new AbstractMap.SimpleImmutableEntry<String, Class<?>>(getActionParameterName(p), p.getType()))
                 .collect(toList());
     }
@@ -349,7 +378,7 @@ abstract class AbstractResourceMethod implements WhiteboardHandler {
 
     protected <A extends Annotation, E extends Enum<E>> Object invoke(String modelPackageUri, String model,
             String provider, String service, String resource, Map<Object, Object> params,
-            Class<A> extraArgumentAnnotation, Function<A, E> argNameExtractor) throws Exception {
+            Principal user, Class<A> extraArgumentAnnotation, Function<A, E> argNameExtractor) throws Exception {
         Parameter[] parameters = method.getParameters();
         Object[] args = new Object[parameters.length];
         for (int i = 0; i < parameters.length; i++) {
@@ -382,6 +411,8 @@ abstract class AbstractResourceMethod implements WhiteboardHandler {
                 default:
                     throw new IllegalArgumentException(param.value().toString());
                 }
+            } else if (p.isAnnotationPresent(UserParam.class)) {
+                args[i] = user;
             } else {
                 if (extraArgumentAnnotation != null) {
                     final A extraAnnotation = p.getAnnotation(extraArgumentAnnotation);

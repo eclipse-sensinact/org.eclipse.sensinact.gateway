@@ -86,6 +86,7 @@ The `model`, `service` and `resource` elements of the `ACT` annotation are to de
 
 * `@UriParam String s` - Allows the injection of either the full URI, or parts of the URI, representing the GET request (e.g. the provider id)
 * `@ActParam("foo") String parameter` - Allows customisation of a named parameter. If not set then the parameter name from source is used (if available)
+* `@UserParam Principal user` - Allows the injection of the user calling the action, as a `java.security.Principal`. It is `null` when the user is anonymous, or when the action is called internally without a user. The user is given by the session and never appears in the parameters of the action, so a client can't forge it. This annotation is only supported by `ACT` methods
 
 The return value from the `ACT` method represents the eventual result of the `ACT` operation. If a `Promise` is returned the `ACT` will be treated as an asynchronous operation which completes when the `Promise` resolves.
 

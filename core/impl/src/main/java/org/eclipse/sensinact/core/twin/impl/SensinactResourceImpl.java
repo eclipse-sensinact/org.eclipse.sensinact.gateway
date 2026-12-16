@@ -12,6 +12,7 @@
 **********************************************************************/
 package org.eclipse.sensinact.core.twin.impl;
 
+import java.security.Principal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -295,6 +296,11 @@ public class SensinactResourceImpl extends CommandScopedImpl implements Sensinac
 
     @Override
     public Promise<Object> act(Map<String, Object> parameters) {
+        return act(parameters, null);
+    }
+
+    @Override
+    public Promise<Object> act(Map<String, Object> parameters, Principal user) {
         checkValid();
         if (getResourceType() != ResourceType.ACTION) {
             throw new UnsupportedOperationException(
@@ -302,7 +308,7 @@ public class SensinactResourceImpl extends CommandScopedImpl implements Sensinac
                             + " is not an ACTION. Only ACTION resources can use the ACT operation");
         }
 
-        return modelNexus.act(provider, serviceName, resource, parameters);
+        return modelNexus.act(provider, serviceName, resource, parameters, user);
     }
 
     @Override

@@ -12,6 +12,7 @@
 **********************************************************************/
 package org.eclipse.sensinact.core.command.impl;
 
+import java.security.Principal;
 import java.util.Map;
 
 import org.osgi.util.promise.Promise;
@@ -19,5 +20,5 @@ import org.osgi.util.promise.Promise;
 public interface ActionHandler {
 
     public Promise<Object> act(String modelPackageUri, String model, String provider, String service, String resource,
-            Map<String, Object> parameters);
+            Map<String, Object> parameters, Principal user);
 }

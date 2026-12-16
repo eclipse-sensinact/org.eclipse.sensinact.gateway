@@ -22,6 +22,7 @@ import static org.eclipse.sensinact.northbound.security.api.PreAuthorizer.PreAut
 import static org.eclipse.sensinact.northbound.security.api.PreAuthorizer.PreAuth.UNKNOWN;
 
 import java.lang.reflect.InvocationTargetException;
+import java.security.Principal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -75,6 +76,7 @@ import org.eclipse.sensinact.core.twin.TimedValue;
 import org.eclipse.sensinact.gateway.geojson.GeoJsonObject;
 import org.eclipse.sensinact.northbound.security.api.PreAuthorizer;
 import org.eclipse.sensinact.northbound.security.api.PreAuthorizer.PreAuth;
+import org.eclipse.sensinact.northbound.security.api.PrincipalUserInfo;
 import org.eclipse.sensinact.northbound.security.api.UserInfo;
 import org.eclipse.sensinact.northbound.session.NotFoundException;
 import org.eclipse.sensinact.northbound.session.ProviderDescription;
@@ -403,8 +405,33 @@ public class SensiNactSessionImpl implements SensiNactSession {
 
     @Override
     public Object actOnResource(String provider, String service, String resource, Map<String, Object> parameters) {
-        return doResourceWork(provider, service, resource, sr -> sr.act(parameters), ACT, () -> String.format("The user %s does not have permission to act on resource %s",
+        // Read on the calling thread: a REST user only gives its principal during the request
+        final Principal principal = getPrincipal();
+        return doResourceWork(provider, service, resource, sr -> sr.act(parameters, principal), ACT, () -> String.format("The user %s does not have permission to act on resource %s",
                 user.getUserId(), String.format("%s/%s/%s", provider, service, resource)));
+    }
+
+    /**
+     * The user of this session as seen by the actions, null if it is anonymous
+     */
+    private Principal getPrincipal() {
+        if (user.isAnonymous()) {
+            return null;
+        }
+        if (user instanceof PrincipalUserInfo pui) {
+            final Principal principal = pui.getPrincipal();
+            if (principal != null) {
+                return principal;
+            }
+        }
+        return user instanceof Principal p ? p : new UserPrincipal(user.getUserId());
+    }
+
+    private record UserPrincipal(String name) implements Principal {
+        @Override
+        public String getName() {
+            return name;
+        }
     }
 
     @Override

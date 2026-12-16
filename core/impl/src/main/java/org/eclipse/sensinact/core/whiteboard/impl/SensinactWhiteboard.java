@@ -22,6 +22,7 @@ import java.lang.annotation.Annotation;
 import java.lang.reflect.Array;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.security.Principal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -650,7 +651,7 @@ public class SensinactWhiteboard {
     }
 
     public Promise<Object> act(String modelPackageUri, String model, String provider, String service, String resource,
-            Map<String, Object> arguments) {
+            Map<String, Object> arguments, Principal user) {
 
         final RegistryKey key = new RegistryKey(modelPackageUri, model, service, resource);
         final Optional<WhiteboardContext<WhiteboardAct<?>>> opt = lookupContext(key, provider, actMethodRegistry);
@@ -670,7 +671,7 @@ public class SensinactWhiteboard {
                     "sensinact.whiteboard.act.task." + String.join(".", modelPackageUri, model, service, resource),
                     "sensinact.whiteboard.act.task." + String.join(".", provider, service, resource))) {
                 Promise<?> result = ctx.handler.act(promiseFactory, modelPackageUri, model, provider, service, resource,
-                        arguments);
+                        arguments, user);
                 if (result == null) {
                     d.fail(new NullPointerException(
                             String.format("Whiteboard action handler returned no promise for resource %s/%s/%s/%s",

@@ -29,7 +29,8 @@ import org.osgi.util.promise.Promise;
  * service/resource.
  * <p>
  * Note that actions may receive parameters annotated with {@link UriParam} which
- * will provide information about the action resource being called. Other parameters
+ * will provide information about the action resource being called, and a parameter
+ * annotated with {@link UserParam} which will provide the calling user. Other parameters
  * will be used as inputs to the action and must be supplied by the caller.
  */
 

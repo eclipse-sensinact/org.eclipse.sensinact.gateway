@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.math.BigInteger;
+import java.security.Principal;
 import java.time.Instant;
 import java.util.AbstractMap.SimpleEntry;
 import java.util.Collections;
@@ -299,11 +300,12 @@ public class SensinactTwinTest {
                     resource.getArguments());
 
             Map<String, Object> arguments = Map.of("foo", "bar", "foobar", Instant.now());
+            Principal user = () -> "bob";
 
-            Mockito.when(actionHandler.act(EMFUtil.constructPackageUri(TEST_MODEL), TEST_MODEL, TEST_PROVIDER, TEST_SERVICE, TEST_ACTION_RESOURCE, arguments))
+            Mockito.when(actionHandler.act(EMFUtil.constructPackageUri(TEST_MODEL), TEST_MODEL, TEST_PROVIDER, TEST_SERVICE, TEST_ACTION_RESOURCE, arguments, user))
                     .thenReturn(promiseFactory.<Object>resolved(4.2D).delay(1000));
 
-            Promise<Object> act = resource.act(arguments);
+            Promise<Object> act = resource.act(arguments, user);
 
             assertFalse(act.isDone());
             assertEquals(4.2D, act.getValue());

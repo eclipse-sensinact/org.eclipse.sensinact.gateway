@@ -12,6 +12,7 @@
 **********************************************************************/
 package org.eclipse.sensinact.core.twin;
 
+import java.security.Principal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -253,5 +254,17 @@ public interface SensinactResource extends CommandScoped {
      * @return
      */
     Promise<Object> act(Map<String, Object> parameters);
+
+    /**
+     * Act on this resource on behalf of a user
+     *
+     * @param parameters
+     * @param user the calling user, or <code>null</code> if it is anonymous or
+     *             unknown. The default implementation ignores it.
+     * @return
+     */
+    default Promise<Object> act(Map<String, Object> parameters, Principal user) {
+        return act(parameters);
+    }
 
 }
