@@ -21,6 +21,7 @@ import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.lang.reflect.TypeVariable;
 import java.lang.reflect.WildcardType;
+import java.security.Principal;
 import java.time.temporal.Temporal;
 import java.util.AbstractMap;
 import java.util.Arrays;
@@ -115,6 +116,13 @@ abstract class AbstractResourceMethod implements WhiteboardHandler {
                 }
                 converters[i] = Function.identity();
             } else {
+                // Without UserParam, the user would be read from the arguments given by the client
+                if(acceptsUser() && (SensinactUser.class.isAssignableFrom(p.getType())
+                        || Principal.class.isAssignableFrom(p.getType()))) {
+                    throw new IllegalArgumentException("The parameter " + p.getName() + " for method " +
+                            method + " describes a user: it must be of type " + SensinactUser.class.getName() +
+                            " and annotated with UserParam");
+                }
                 validateArg(p);
                 converters[i] = makeConverter(p.getParameterizedType());
             }

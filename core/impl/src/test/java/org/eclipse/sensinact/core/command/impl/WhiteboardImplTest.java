@@ -25,6 +25,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.InvocationTargetException;
+import java.security.Principal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -333,6 +334,20 @@ public class WhiteboardImplTest {
         }
     }
 
+    public static class UserWithoutUserParam {
+        @ACT(model = "foo", service = "bad", resource = "rc")
+        public String act(SensinactUser user) {
+            return null;
+        }
+    }
+
+    public static class PrincipalAsActParam {
+        @ACT(model = "foo", service = "bad", resource = "rc")
+        public String act(@ActParam("user") Principal user) {
+            return null;
+        }
+    }
+
     public static class UserParamWithActParam {
         @ACT(model = "foo", service = "bad", resource = "rc")
         public String act(@UserParam @ActParam("user") SensinactUser user) {
@@ -391,6 +406,8 @@ public class WhiteboardImplTest {
                     new UserParamWithGetParam(), "only supported by ACT methods",
                     new UserParamOnSet(), "only supported by ACT methods",
                     new UserParamWithWrongType(), "not of type " + SensinactUser.class.getName(),
+                    new UserWithoutUserParam(), "annotated with UserParam",
+                    new PrincipalAsActParam(), "annotated with UserParam",
                     new UserParamWithActParam(), "another parameter annotation",
                     new UserParamWithGetParamOnAct(), "another parameter annotation",
                     new UserParamWithSetParamOnAct(), "another parameter annotation",
