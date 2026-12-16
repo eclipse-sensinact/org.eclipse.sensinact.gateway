@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Set;
 
 import org.eclipse.sensinact.core.annotation.verb.ActParam;
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.eclipse.sensinact.core.whiteboard.WhiteboardAct;
 import org.osgi.util.promise.Promise;
 import org.osgi.util.promise.PromiseFactory;
@@ -31,10 +32,17 @@ class ActMethod extends AbstractResourceMethod implements WhiteboardAct<Object> 
     @Override
     public Promise<Object> act(PromiseFactory promiseFactory, String modelPackageUri, String model, String provider,
             String service, String resource, Map<String, Object> arguments) {
+        return act(promiseFactory, modelPackageUri, model, provider, service, resource, arguments, null);
+    }
+
+    @Override
+    public Promise<Object> act(PromiseFactory promiseFactory, String modelPackageUri, String model, String provider,
+            String service, String resource, Map<String, Object> arguments, SensinactUser user) {
         @SuppressWarnings({ "unchecked", "rawtypes" })
         final Map<Object, Object> rawParam = (Map) arguments;
         try {
-            Object value = super.invoke(modelPackageUri, model, provider, service, resource, rawParam, null, null);
+            Object value = super.invoke(modelPackageUri, model, provider, service, resource, rawParam, user, null,
+                    null);
             Promise<Object> result;
             if(value instanceof Promise<?> p) {
                 // Ensure use of the correct threads
@@ -51,6 +59,11 @@ class ActMethod extends AbstractResourceMethod implements WhiteboardAct<Object> 
     @Override
     protected boolean isAnnotatedParam(Parameter param) {
         return param.isAnnotationPresent(ActParam.class);
+    }
+
+    @Override
+    protected boolean acceptsUser() {
+        return true;
     }
 
     @Override

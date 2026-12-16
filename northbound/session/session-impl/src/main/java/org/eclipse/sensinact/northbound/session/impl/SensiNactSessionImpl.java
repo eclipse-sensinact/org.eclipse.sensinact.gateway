@@ -22,9 +22,11 @@ import static org.eclipse.sensinact.northbound.security.api.PreAuthorizer.PreAut
 import static org.eclipse.sensinact.northbound.security.api.PreAuthorizer.PreAuth.UNKNOWN;
 
 import java.lang.reflect.InvocationTargetException;
+import java.security.Principal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
@@ -75,6 +77,7 @@ import org.eclipse.sensinact.core.twin.TimedValue;
 import org.eclipse.sensinact.gateway.geojson.GeoJsonObject;
 import org.eclipse.sensinact.northbound.security.api.PreAuthorizer;
 import org.eclipse.sensinact.northbound.security.api.PreAuthorizer.PreAuth;
+import org.eclipse.sensinact.northbound.security.api.PrincipalUserInfo;
 import org.eclipse.sensinact.northbound.security.api.UserInfo;
 import org.eclipse.sensinact.northbound.session.NotFoundException;
 import org.eclipse.sensinact.northbound.session.ProviderDescription;
@@ -403,8 +406,66 @@ public class SensiNactSessionImpl implements SensiNactSession {
 
     @Override
     public Object actOnResource(String provider, String service, String resource, Map<String, Object> parameters) {
-        return doResourceWork(provider, service, resource, sr -> sr.act(parameters), ACT, () -> String.format("The user %s does not have permission to act on resource %s",
-                user.getUserId(), String.format("%s/%s/%s", provider, service, resource)));
+        // Read on the calling thread: a REST user only gives its principal during the request
+        final UserInfo caller = getCaller();
+        return doResourceWork(provider, service, resource, sr -> sr.act(parameters, caller), ACT,
+                () -> String.format("The user %s does not have permission to act on resource %s", user.getUserId(),
+                        String.format("%s/%s/%s", provider, service, resource)));
+    }
+
+    /**
+     * The user of this session as seen by the actions, null if it is anonymous
+     */
+    private UserInfo getCaller() {
+        if (user.isAnonymous()) {
+            return null;
+        }
+        return user instanceof PrincipalUserInfo pui ? RequestUser.of(pui) : user;
+    }
+
+    /**
+     * Copy of a user that can only be read during its request
+     */
+    private record RequestUser(String userId, Collection<String> groups, Principal principal)
+            implements PrincipalUserInfo {
+
+        static RequestUser of(PrincipalUserInfo user) {
+            Collection<String> groups;
+            try {
+                groups = user.getGroups();
+            } catch (UnsupportedOperationException e) {
+                // A servlet or JAX-RS user can't list its groups: only its principal may know them
+                groups = null;
+            }
+            return new RequestUser(user.getUserId(), groups == null ? List.of() : List.copyOf(groups),
+                    user.getPrincipal());
+        }
+
+        @Override
+        public String getUserId() {
+            return userId;
+        }
+
+        @Override
+        public Collection<String> getGroups() {
+            return groups;
+        }
+
+        @Override
+        public Principal getPrincipal() {
+            return principal;
+        }
+
+        @Override
+        public boolean isAuthenticated() {
+            return true;
+        }
+
+        // The principal may print its token
+        @Override
+        public String toString() {
+            return "RequestUser[userId=" + userId + "]";
+        }
     }
 
     @Override

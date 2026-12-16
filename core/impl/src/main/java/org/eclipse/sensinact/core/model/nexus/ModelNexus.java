@@ -57,6 +57,7 @@ import org.eclipse.emf.ecore.EcorePackage;
 import org.eclipse.emf.ecore.resource.Resource;
 import org.eclipse.emf.ecore.resource.ResourceSet;
 import org.eclipse.emf.ecore.util.EcoreUtil;
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.eclipse.sensinact.core.command.impl.ActionHandler;
 import org.eclipse.sensinact.core.command.impl.ResourcePullHandler;
 import org.eclipse.sensinact.core.command.impl.ResourcePushHandler;
@@ -128,9 +129,9 @@ public class ModelNexus {
         this(resourceSet, ProviderPackage, accumulator, new SensinactWhiteboard(null, null) {
             @Override
             public Promise<Object> act(String modelPackageUri, String model, String provider, String service,
-                    String resource, Map<String, Object> arguments) {
+                    String resource, Map<String, Object> arguments, SensinactUser user) {
                 if (actionHandler != null) {
-                    return actionHandler.act(modelPackageUri, model, provider, service, resource, arguments);
+                    return actionHandler.act(modelPackageUri, model, provider, service, resource, arguments, user);
                 }
                 throw new RuntimeException("No action handler set");
             }
@@ -1186,11 +1187,12 @@ public class ModelNexus {
      * @param service    Service reference
      * @param resource   Resource instance
      * @param parameters Call parameters
+     * @param user       Calling user, or null
      * @return The promise of the result of the action
      */
     public Promise<Object> act(Provider provider, EStructuralFeature service, ETypedElement resource,
-            Map<String, Object> parameters) {
-        return act(provider, service.getName(), resource, parameters);
+            Map<String, Object> parameters, SensinactUser user) {
+        return act(provider, service.getName(), resource, parameters, user);
     }
 
     /**
@@ -1200,17 +1202,18 @@ public class ModelNexus {
      * @param service    Service name
      * @param resource   Resource instance
      * @param parameters Call parameters
+     * @param user       Calling user, or null
      * @return The promise of the result of the action
      */
     public Promise<Object> act(Provider provider, String service, ETypedElement resource,
-            Map<String, Object> parameters) {
+            Map<String, Object> parameters, SensinactUser user) {
         if (whiteboard == null) {
             return Promises.failed(new IllegalAccessError("Trying to act on a value without an action handler"));
         }
 
         try {
             return whiteboard.act(provider.eClass().getEPackage().getNsURI(), EMFUtil.getModelName(provider.eClass()),
-                    provider.getId(), service, resource.getName(), parameters);
+                    provider.getId(), service, resource.getName(), parameters, user);
         } catch (Throwable t) {
             return Promises.failed(t);
         }
