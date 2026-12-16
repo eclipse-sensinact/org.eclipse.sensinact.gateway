@@ -1438,9 +1438,22 @@ public class ModelNexus {
             // the incoming Provider my now be a dynamic provider, so we have to elevate and
             // replace the original
             DynamicProvider dynamicProvider = (DynamicProvider) EcoreUtil.create(provider.eClass());
-            original.eClass().getEAllStructuralFeatures().forEach(e -> dynamicProvider.eSet(e, provider.eGet(e)));
-            original = dynamicProvider;
+            // Setting a service moves it: use a copy to keep the original intact if the save
+            // is refused. The copy of a link to itself would refer to the copy
+            Provider copy = EcoreUtil.copy(original);
+            for (EStructuralFeature feature : original.eClass().getEAllStructuralFeatures()) {
+                Provider source = feature == ProviderPackage.Literals.PROVIDER__LINKED_PROVIDERS ? original : copy;
+                dynamicProvider.eSet(feature, source.eGet(feature));
+            }
+            // compareAndSet never updates the model of the admin service
+            dynamicProvider.getAdmin().setModelPackageUri(provider.eClass().getEPackage().getNsURI());
+            dynamicProvider.getAdmin().setModel(EMFUtil.getModelName(provider.eClass()));
             providers.put(id, dynamicProvider);
+            // The parents still refer to the replaced object
+            for (String parent : childToParents.getOrDefault(id, Set.of())) {
+                Collections.replaceAll(providers.get(parent).getLinkedProviders(), original, dynamicProvider);
+            }
+            original = dynamicProvider;
         }
 
         EMFCompareUtil.compareAndSet(provider, original, notificationAccumulator.get());
