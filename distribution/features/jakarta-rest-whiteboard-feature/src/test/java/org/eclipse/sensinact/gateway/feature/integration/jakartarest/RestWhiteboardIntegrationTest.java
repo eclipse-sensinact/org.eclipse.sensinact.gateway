@@ -14,20 +14,14 @@ package org.eclipse.sensinact.gateway.feature.integration.jakartarest;
 
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.InputStream;
-import java.net.ConnectException;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
-import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.file.Files;
 import java.nio.file.Paths;
-import java.time.Duration;
 
 import org.eclipse.sensinact.gateway.feature.integration.jakartarest.resource.Resource;
 import org.eclipse.sensinact.gateway.feature.utilities.test.ServerProcessHandler;
@@ -51,6 +45,7 @@ class RestWhiteboardIntegrationTest {
                 .set(Constants.BUNDLE_VERSION, "0.0.1").set("-noee", "true").build(TinyBundles.withBnd())) {
             Files.copy(is, Paths.get("target/it/test.jar"), REPLACE_EXISTING);
 
+            server.awaitShellCommands();
             server.write("\nb = install file:target/it/test.jar\n");
             // Slightly odd, but the previous output is "Bundle ID: <id>"
             server.write("\nstart ($b substring 11)\n");
@@ -64,35 +59,14 @@ class RestWhiteboardIntegrationTest {
 
     @Test
     void testHttp() throws Exception {
-        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:8082/test")).GET().build();
 
-        // Try a few times to check an Http endpoint is there
-        for (int i = 0; i < 10; i++) {
-            if (!server.isAlive()) {
-                fail("Server process lost");
-            }
+        HttpResponse<String> response = server.awaitResponse(request, r -> 200 == r.statusCode());
+        assertEquals("Hello World", response.body());
 
-            try {
-                HttpResponse<String> response = client.send(request, BodyHandlers.ofString());
-                if (200 == response.statusCode()) {
-                    assertEquals("Hello World", response.body());
-
-                    request = HttpRequest.newBuilder(URI.create("http://localhost:8082/test"))
-                            .POST(BodyPublishers.ofString("foobar")).build();
-                    response = client.send(request, BodyHandlers.ofString());
-
-                    assertEquals(200, response.statusCode());
-                    assertEquals("Hello foobar", response.body());
-
-                    return;
-                }
-            } catch (ConnectException | HttpConnectTimeoutException timeout) {
-                // Just try again in a little while
-            }
-            Thread.sleep(1000);
-        }
-        fail("Did not contact the server");
+        request = HttpRequest.newBuilder(URI.create("http://localhost:8082/test"))
+                .POST(BodyPublishers.ofString("foobar")).build();
+        response = server.awaitResponse(request, r -> 200 == r.statusCode());
+        assertEquals("Hello foobar", response.body());
     }
 }

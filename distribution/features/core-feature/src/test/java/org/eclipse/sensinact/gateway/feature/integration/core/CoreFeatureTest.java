@@ -15,10 +15,7 @@ package org.eclipse.sensinact.gateway.feature.integration.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.BufferedReader;
-import java.io.StringReader;
 import java.nio.file.Path;
 
 import org.eclipse.sensinact.gateway.feature.utilities.test.ServerProcessHandler;
@@ -36,23 +33,6 @@ public class CoreFeatureTest {
     @BeforeEach
     void startServer() throws Exception {
         server.startSensinact();
-        checkPrompt();
-    }
-
-    void checkPrompt() throws Exception {
-        // Clear the input buffer so we have less to search
-        server.getOutput(true);
-
-        boolean prompt = false;
-        for (int i = 0; i < 5; i++) {
-            server.sendCommand("");
-            prompt = server.getOutput(true).endsWith("g! ");
-            if (prompt)
-                break;
-            Thread.sleep(1000);
-        }
-
-        assertTrue(prompt, "No shell prompt");
     }
 
     @AfterEach
@@ -62,19 +42,10 @@ public class CoreFeatureTest {
 
     @Test
     void checkAllResolved() throws Exception {
-        server.sendCommand("lb");
-
-        // A short wait as lb can take time to complete its output
-        Thread.sleep(100);
-
-        String bundles = server.getOutput(true);
-        assertFalse(bundles.isBlank());
+        String bundles = server.awaitShellCommands();
         assertFalse(bundles.contains("Installed"), "Some bundles were not resolved:\n" + bundles);
 
-        // There should be 48 lines (44 bundles, 2 header lines and 2 trailing lines)
-        try (BufferedReader br = new BufferedReader(new StringReader(bundles))) {
-            assertEquals(48, br.lines().count());
-        }
+        assertEquals(44, bundles.lines().filter(line -> line.matches(" *\\d+\\|.*")).count());
 
         checkTypedEventHistoryDisabled();
     }
