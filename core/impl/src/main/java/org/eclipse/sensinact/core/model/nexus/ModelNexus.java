@@ -1402,7 +1402,12 @@ public class ModelNexus {
         Set<String> parents = childToParents.get(name);
         if (parents != null) {
             Instant now = Instant.now();
-            for (String parent : parents) {
+            // unlinkProviders removes the parent from the set
+            for (String parent : List.copyOf(parents)) {
+                // A link set in the future must not survive the deletion. Moving the timestamp
+                // back also lets the parent accept links older than the previous value
+                getOrInitializeResourceMetadata(providers.get(parent).getAdmin(),
+                        ProviderPackage.Literals.PROVIDER__LINKED_PROVIDERS).setTimestamp(now);
                 unlinkProviders(parent, name, now);
             }
             childToParents.remove(name);
@@ -1412,7 +1417,10 @@ public class ModelNexus {
 
         for (Provider provider : linked) {
             String id = provider.getId();
-            childToParents.getOrDefault(id, Set.of()).remove(name);
+            Set<String> linkParents = childToParents.get(id);
+            if (linkParents != null) {
+                linkParents.remove(name);
+            }
         }
 
         notificationAccumulator.get().removeProvider(modelPackageUri, model, name);
