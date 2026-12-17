@@ -380,6 +380,38 @@ public class SensinactTwinTest {
         }
 
         @Test
+        void modelFilterSkipsTheOtherModels() {
+            twinImpl.createProvider(TEST_MODEL, TEST_PROVIDER);
+            twinImpl.createProvider(TEST_MODEL, TEST_PROVIDER_2);
+            // The administration provider is of another model
+            assertEquals(3, twinImpl.filteredSnapshot(null, null, null, null).size());
+
+            EnumSet<SnapshotOption> none = EnumSet.noneOf(SnapshotOption.class);
+            List<ProviderSnapshot> list = twinImpl.filteredSnapshot(null, null, null, null, none,
+                    (uri, model) -> TEST_MODEL.equals(model));
+            assertEquals(Set.of(TEST_PROVIDER, TEST_PROVIDER_2),
+                    list.stream().map(ProviderSnapshot::getName).collect(Collectors.toSet()));
+            assertEquals(2, list.size());
+            assertEquals(2, list.get(0).getServices().size());
+
+            // The provider filter still applies to the providers of the model
+            list = twinImpl.filteredSnapshot(null, p -> TEST_PROVIDER.equals(p.getName()), null, null, none,
+                    (uri, model) -> TEST_MODEL.equals(model));
+            assertEquals(1, list.size());
+            assertEquals(TEST_PROVIDER, list.get(0).getName());
+
+            // The URI of the package is given too
+            list = twinImpl.filteredSnapshot(null, null, null, null, none,
+                    (uri, model) -> uri != null && !uri.isEmpty() && TEST_MODEL.equals(model));
+            assertEquals(2, list.size());
+
+            // No filter, or one that takes everything, is the same as none
+            assertEquals(3, twinImpl.filteredSnapshot(null, null, null, null, none, null).size());
+            assertEquals(3, twinImpl.filteredSnapshot(null, null, null, null, none, (uri, model) -> true).size());
+            assertEquals(0, twinImpl.filteredSnapshot(null, null, null, null, none, (uri, model) -> false).size());
+        }
+
+        @Test
         void simpleProviderNameFilter() {
             twinImpl.createProvider(TEST_MODEL, TEST_PROVIDER);
 

@@ -301,6 +301,11 @@ class AndCriterion extends CombinationCriterion {
     }
 
     @Override
+    public BiPredicate<String, String> getModelFilter() {
+        return andDouble(ICriterion::getModelFilter);
+    }
+
+    @Override
     public List<String> dataTopics() {
         // TODO deduplicate further using wildcard matching and model/provider overlap
         return Stream
@@ -349,6 +354,11 @@ class OrCriterion extends CombinationCriterion {
     @Override
     public BiPredicate<ProviderSnapshot,GeoJsonObject> getLocationFilter() {
         return orDouble(ICriterion::getLocationFilter);
+    }
+
+    @Override
+    public BiPredicate<String, String> getModelFilter() {
+        return orDouble(ICriterion::getModelFilter);
     }
 
     @Override

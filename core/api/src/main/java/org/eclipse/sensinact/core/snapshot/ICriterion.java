@@ -77,6 +77,18 @@ public interface ICriterion {
      * @param criterion
      * @return
      */
+    /**
+     * A cheap test on the model of a provider, which a provider must pass to be accepted by
+     * {@link #getProviderFilter()}. It lets a snapshot skip the providers of other models without building their
+     * snapshot. It is an optimisation only: a provider that passes it still has to pass the provider filter.
+     *
+     * @return the test of the model package URI and the model name, <code>null</code> when the criterion does not
+     *         restrict the models
+     */
+    default BiPredicate<String, String> getModelFilter() {
+        return null;
+    }
+
     default ICriterion and(ICriterion criterion) {
         return new AndCriterion(this, criterion);
     }

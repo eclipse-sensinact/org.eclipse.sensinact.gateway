@@ -100,6 +100,19 @@ public class ProviderSelectionCriterion {
                 .orElse(always()));
     }
 
+    /**
+     * @return the test of the model package URI and the model name that a provider must pass to be selected,
+     *         <code>null</code> when the selection restricts neither
+     */
+    public BiPredicate<String, String> modelFilter() {
+        if (ps.modelUri() == null && ps.model() == null) {
+            return null;
+        }
+        final Predicate<String> uriCheck = ps.modelUri() == null ? null : ps.modelUri().asPredicate();
+        final Predicate<String> modelCheck = ps.model() == null ? null : ps.model().asPredicate();
+        return (uri, model) -> (uriCheck == null || uriCheck.test(uri)) && (modelCheck == null || modelCheck.test(model));
+    }
+
     public String exactModel() {
         return ResourceSelectionCriterion.exactSelection(ps.model());
     }

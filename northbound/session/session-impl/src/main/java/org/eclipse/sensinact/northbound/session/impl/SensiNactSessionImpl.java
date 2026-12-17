@@ -724,6 +724,8 @@ public class SensiNactSessionImpl implements SensiNactSession {
         } else {
             BiPredicate<ProviderSnapshot, GeoJsonObject> location = filter.getLocationFilter();
             Predicate<ProviderSnapshot> pf = filter.getProviderFilter();
+            // A provider filter that is not there takes every provider: the model test must not be used without it
+            BiPredicate<String, String> modelFilter = pf == null ? null : filter.getModelFilter();
             Predicate<ServiceSnapshot> sf = filter.getServiceFilter();
             Predicate<ResourceSnapshot> rf = filter.getResourceFilter();
             snapshots = thread.execute(getCommand((m) -> {
@@ -733,7 +735,8 @@ public class SensiNactSessionImpl implements SensiNactSession {
                 // An item is returned only if both the filter and the authorization accept it, whatever the
                 // filter reads: testing the filter first spares the authorization of the items it drops
                 return safeProviderSnapshots(m, m.filteredSnapshot(location, pf == null ? provider : pf.and(provider),
-                        sf == null ? service : sf.and(service), rf == null ? resource : rf.and(resource), snapshotOptions));
+                        sf == null ? service : sf.and(service), rf == null ? resource : rf.and(resource), snapshotOptions,
+                        modelFilter));
             }, this::withholdUnreadValues, null)); // before the value filter, which must not see unread values
             if(waitForGateway) {
                 safeGetValue(snapshots);

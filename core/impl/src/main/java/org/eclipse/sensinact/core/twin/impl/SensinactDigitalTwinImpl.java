@@ -14,7 +14,9 @@ package org.eclipse.sensinact.core.twin.impl;
 
 import java.time.Instant;
 import java.util.EnumSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -337,11 +339,28 @@ public class SensinactDigitalTwinImpl extends CommandScopedImpl implements Sensi
     public List<ProviderSnapshot> filteredSnapshot(BiPredicate<ProviderSnapshot, GeoJsonObject> geoFilter,
             Predicate<ProviderSnapshot> providerFilter, Predicate<ServiceSnapshot> svcFilter,
             Predicate<ResourceSnapshot> rcFilter, EnumSet<SnapshotOption> snapshotOptions) {
+        return filteredSnapshot(geoFilter, providerFilter, svcFilter, rcFilter, snapshotOptions, null);
+    }
+
+    @Override
+    public List<ProviderSnapshot> filteredSnapshot(BiPredicate<ProviderSnapshot, GeoJsonObject> geoFilter,
+            Predicate<ProviderSnapshot> providerFilter, Predicate<ServiceSnapshot> svcFilter,
+            Predicate<ResourceSnapshot> rcFilter, EnumSet<SnapshotOption> snapshotOptions,
+            BiPredicate<String, String> modelFilter) {
 
         final Instant snapshotTime = Instant.now();
 
+        Stream<Provider> providers = nexusImpl.getProviders().stream();
+        if (modelFilter != null) {
+            // The providers of the other models are dropped before their snapshot is built. The answer is kept by
+            // model class, which many providers share, for the time of this snapshot
+            final Map<EClass, Boolean> accepted = new IdentityHashMap<>();
+            providers = providers.filter(p -> accepted.computeIfAbsent(p.eClass(),
+                    c -> modelFilter.test(c.getEPackage().getNsURI(), EMFUtil.getModelName(c))));
+        }
+
         // Filter providers with their API model
-        Stream<ProviderSnapshotImpl> providersStream = nexusImpl.getProviders().stream()
+        Stream<ProviderSnapshotImpl> providersStream = providers
                 .map(p -> new ProviderSnapshotImpl(p, snapshotTime));
         if (providerFilter != null) {
             providersStream = providersStream.filter(providerFilter);

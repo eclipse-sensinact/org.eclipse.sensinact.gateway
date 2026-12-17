@@ -190,6 +190,20 @@ public class ResourceSelectorCriterion implements ICriterion {
     }
 
     @Override
+    public BiPredicate<String, String> getModelFilter() {
+        BiPredicate<String, String> filter = null;
+        for (ProviderSelectionCriterion selection : providerSelections) {
+            BiPredicate<String, String> next = selection.modelFilter();
+            if (next == null) {
+                // This selection takes any model, and so does the criterion
+                return null;
+            }
+            filter = filter == null ? next : filter.or(next);
+        }
+        return filter;
+    }
+
+    @Override
     public Predicate<ProviderSnapshot> getProviderFilter() {
         return providerFilter == ALWAYS ? null : providerFilter;
     }

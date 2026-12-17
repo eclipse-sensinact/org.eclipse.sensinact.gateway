@@ -215,6 +215,21 @@ public interface SensinactDigitalTwin extends CommandScoped {
             Predicate<ResourceSnapshot> rcFilter, EnumSet<SnapshotOption> options);
 
     /**
+     * Same as {@link #filteredSnapshot(BiPredicate, Predicate, Predicate, Predicate, EnumSet)}, with a test on the
+     * model of the providers that is applied before the snapshot of a provider is built.
+     *
+     * @param modelFilter a necessary condition of the provider filter, on the model package URI and the model name:
+     *                    the providers that fail it are never accepted. Ignored when <code>null</code>.
+     * @return The filtered snapshot
+     */
+    default List<ProviderSnapshot> filteredSnapshot(BiPredicate<ProviderSnapshot, GeoJsonObject> geoFilter,
+            Predicate<ProviderSnapshot> providerFilter, Predicate<ServiceSnapshot> svcFilter,
+            Predicate<ResourceSnapshot> rcFilter, EnumSet<SnapshotOption> options,
+            BiPredicate<String, String> modelFilter) {
+        return filteredSnapshot(geoFilter, providerFilter, svcFilter, rcFilter, options);
+    }
+
+    /**
      * Returns the snapshot of the provider with the given name.
      * Equivalent to calling {@link #snapshotProvider(String, EnumSet)}.
      *
