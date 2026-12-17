@@ -16,17 +16,21 @@ import java.util.AbstractMap;
 import java.util.AbstractSet;
 import java.util.HashMap;
 import java.util.Iterator;
-import org.eclipse.emf.ecore.ENamedElement;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import org.eclipse.emf.ecore.ENamedElement;
+
 /**
  * An unmodifiable map whose values are made when they are read, and kept: reading the same key twice gives the same
  * object. Reading only the keys, or stopping at the first entry, makes no value. The keys are in the order of the
  * iterator of names, which is made again by each question, as the model can change between two questions.
+ * <p>
+ * The map is not thread safe: the values made are kept in a plain {@link HashMap}, so a map is used by one thread, as
+ * the twins are used by the thread of the gateway.
  *
  * @param <V> the type of the values
  */

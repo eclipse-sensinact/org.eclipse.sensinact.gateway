@@ -54,22 +54,13 @@ public class SensinactProviderImpl extends CommandScopedImpl implements Sensinac
     public Map<String, SensinactEMFService> getServices() {
         checkValid();
 
-        // The twins are made when they are read, from the services declared when the first one is asked
-        final Map<String, EClass>[] declared = newHolder();
-        final Supplier<Map<String, EClass>> services = () -> {
-            if (declared[0] == null) {
-                declared[0] = nexus.getDefinedServiceForProvider(provider);
-            }
-            return declared[0];
-        };
-        return new LazyMap<>(() -> services.get().keySet().iterator(),
-                name -> services.get().containsKey(name) ? new SensinactServiceImpl(active, this, provider, name,
-                        services.get().get(name), nexus, promiseFactory) : null);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, EClass>[] newHolder() {
-        return new Map[1];
+        // The twins are made when they are read, from the services declared when they are read: a kept map sees a
+        // service added to the model or to a dynamic provider, as a kept map of resources sees a new resource
+        return new LazyMap<>(() -> nexus.getDefinedServiceForProvider(provider).keySet().iterator(), name -> {
+            final EClass declared = nexus.getDefinedServiceForProvider(provider).get(name);
+            return declared == null ? null
+                    : new SensinactServiceImpl(active, this, provider, name, declared, nexus, promiseFactory);
+        });
     }
 
     @Override

@@ -33,6 +33,7 @@ import org.eclipse.sensinact.core.command.impl.ActionHandler;
 import org.eclipse.sensinact.core.emf.util.EMFTestUtil;
 import org.eclipse.sensinact.core.model.impl.SensinactModelManagerImpl;
 import org.eclipse.sensinact.core.model.nexus.ModelNexus;
+import org.eclipse.sensinact.core.model.nexus.emf.EMFUtil;
 import org.eclipse.sensinact.core.notification.impl.NotificationAccumulator;
 import org.eclipse.sensinact.core.twin.SensinactProvider;
 import org.eclipse.sensinact.core.twin.SensinactResource;
@@ -127,6 +128,32 @@ class LazyTwinMapsTest {
         manager.getModel("lazy").getServices().get("two").createResource("extra").withType(Integer.class).build();
         assertEquals(Set.of("level", "extra"), provider.getServices().get("two").getResources().keySet());
         assertEquals(Integer.class, provider.getServices().get("two").getResources().get("extra").getType());
+    }
+
+    @Test
+    void testKeptServicesMapSeesANewService() {
+        SensinactProvider provider = twin.createProvider("lazy", "p");
+        Map<String, ? extends SensinactService> kept = provider.getServices();
+        assertEquals(Set.of("admin", "one", "two"), kept.keySet());
+        assertNull(kept.get("three"));
+        EClass model = nexus.getModel(EMFUtil.constructPackageUri("lazy"), "lazy").get();
+        nexus.createService(model, "three", "Three", Instant.now());
+        assertEquals(Set.of("admin", "one", "two", "three"), kept.keySet());
+        assertEquals(4, kept.size());
+        assertTrue(kept.containsKey("three"));
+        assertEquals("three", kept.get("three").getName());
+        assertSame(kept.get("three"), kept.get("three"));
+    }
+
+    @Test
+    void testKeptResourcesMapSeesANewResource() throws Exception {
+        SensinactService service = twin.createProvider("lazy", "p").getServices().get("two");
+        Map<String, ? extends SensinactResource> kept = service.getResources();
+        assertEquals(Set.of("level"), kept.keySet());
+        manager.getModel("lazy").getServices().get("two").createResource("extra").withType(Integer.class).build();
+        assertEquals(Set.of("level", "extra"), kept.keySet());
+        assertEquals(Integer.class, kept.get("extra").getType());
+        assertSame(kept.get("extra"), kept.get("extra"));
     }
 
     @Test
