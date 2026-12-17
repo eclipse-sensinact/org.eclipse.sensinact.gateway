@@ -27,10 +27,18 @@ public record ImmutableServiceSnapshot(ProviderSnapshot provider, String name,
         List<ResourceSnapshot> resources) implements ServiceSnapshot {
 
     public ImmutableServiceSnapshot {
-        resources = resources == null ? List.of() : resources.stream()
-                .map(r -> r instanceof ImmutableResourceSnapshot ir && ir.getService() == this ?
-                        r : new ImmutableResourceSnapshot(this, r))
-                .toList();
+        if (resources == null || resources.isEmpty()) {
+            resources = List.of();
+        } else {
+            // A loop and an array: this runs for every service of a listing
+            final ResourceSnapshot[] copies = new ResourceSnapshot[resources.size()];
+            int i = 0;
+            for (ResourceSnapshot r : resources) {
+                copies[i++] = r instanceof ImmutableResourceSnapshot ir && ir.getService() == this ?
+                        r : new ImmutableResourceSnapshot(this, r);
+            }
+            resources = List.of(copies);
+        }
     }
 
     ImmutableServiceSnapshot(ImmutableProviderSnapshot ps, ServiceSnapshot s) {
