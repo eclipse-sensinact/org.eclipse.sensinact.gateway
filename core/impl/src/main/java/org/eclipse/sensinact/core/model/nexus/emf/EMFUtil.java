@@ -118,7 +118,7 @@ public class EMFUtil {
         Map<String, Object> attributes = new HashMap<>();
 
         // Get merged (extra | details) metadata
-        NexusMetadata nexusMetadata = getMergedModelMetadataView(element);
+        NexusMetadata nexusMetadata = getReadOnlyMetadataView(element);
         if (nexusMetadata != null) {
             attributes.put("timestamp", nexusMetadata.getTimestamp());
             nexusMetadata.getExtra().forEach(entry -> attributes.put(entry.getKey(), entry.getValue().getValue()));
@@ -228,6 +228,28 @@ public class EMFUtil {
         }
 
         return result;
+    }
+
+    /**
+     * Returns the same metadata as {@link #getMergedModelMetadataView(EModelElement)}, for callers that only read
+     * it. When the element has no details to merge, the metadata stored in the {@link EAnnotation} is returned
+     * as is, instead of a copy, as copying it for every resource of every snapshot is costly.
+     *
+     * The result must not be modified, as it can be the stored metadata itself.
+     *
+     * @param element the element to look
+     * @return the metadata to read, or null if the element has no metadata annotation
+     */
+    public static NexusMetadata getReadOnlyMetadataView(EModelElement element) {
+        final EAnnotation eAnnotation = element.getEAnnotation(METADATA_ANNOTATION_SOURCE);
+        if (eAnnotation != null && eAnnotation.getDetails().isEmpty()) {
+            for (EObject content : eAnnotation.getContents()) {
+                if (content instanceof NexusMetadata stored) {
+                    return stored;
+                }
+            }
+        }
+        return getMergedModelMetadataView(element);
     }
 
     public static MetadataValue createMetadataValue(Instant timestamp, Object value) {
