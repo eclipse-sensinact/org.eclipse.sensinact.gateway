@@ -117,7 +117,8 @@ public class EMFUtil {
     }
 
     public static Map<String, Object> toMetadataAttributesToMap(Metadata metadata, EModelElement element) {
-        Map<String, Object> attributes = new HashMap<>();
+        // Sized for the attributes of the metadata of a resource and a few more entries, so it does not grow
+        Map<String, Object> attributes = new HashMap<>(32);
 
         // Get merged (extra | details) metadata
         NexusMetadata nexusMetadata = getReadOnlyMetadataView(element);
@@ -128,7 +129,12 @@ public class EMFUtil {
 
         // Use provided metadata
         if (metadata != null) {
-            attributes.putAll(toEObjectAttributesToMap(metadata, false, List.of(), null, null));
+            // Same attributes as toEObjectAttributesToMap, put directly: the map and the stream it needs are costly
+            for (EAttribute attribute : metadata.eClass().getEAllAttributes()) {
+                if (attribute.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE) {
+                    attributes.put(attribute.getName(), metadata.eGet(attribute));
+                }
+            }
             for (Entry<String, MetadataValue> entry : metadata.getExtra()) {
                 attributes.put(entry.getKey(), entry.getValue().getValue());
             }
