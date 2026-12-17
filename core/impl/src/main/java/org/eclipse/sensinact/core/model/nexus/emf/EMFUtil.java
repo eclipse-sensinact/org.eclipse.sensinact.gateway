@@ -85,6 +85,8 @@ public class EMFUtil {
     /** METADATA2 */
     public static final String METADATA_ANNOTATION_SOURCE = "Metadata";
 
+    private static final String ORIGINAL_NAME_DETAIL = "originalName";
+
     private static final Logger LOG = LoggerFactory.getLogger(EMFUtil.class);
 
     private static final Converter converter;
@@ -611,11 +613,22 @@ public class EMFUtil {
     public static String getModelName(EClass model) {
         EAnnotation modelAnnotation = model.getEAnnotation("model");
         if (modelAnnotation != null) {
-            return model.getEAnnotation("model").getDetails().get("name");
+            return modelAnnotation.getDetails().get("name");
         }
-        ModelMetadata metadata = (ModelMetadata) getMergedModelMetadataView(model);
-        if (metadata != null) {
-            return metadata.getOriginalName();
+        // Read the name in place: the merged view copies the whole metadata, and this
+        // method is called for every provider of every listing
+        EAnnotation metadataAnnotation = model.getEAnnotation(METADATA_ANNOTATION_SOURCE);
+        if (metadataAnnotation != null) {
+            String override = metadataAnnotation.getDetails().get(ORIGINAL_NAME_DETAIL);
+            if (override != null) {
+                return override;
+            }
+            for (EObject content : metadataAnnotation.getContents()) {
+                if (content instanceof ModelMetadata metadata) {
+                    return metadata.getOriginalName();
+                }
+            }
+            return null;
         }
         return model.getName();
     }
