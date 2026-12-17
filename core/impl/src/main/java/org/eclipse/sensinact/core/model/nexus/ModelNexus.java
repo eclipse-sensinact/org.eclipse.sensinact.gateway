@@ -1150,17 +1150,7 @@ public class ModelNexus {
     }
 
     public Stream<ETypedElement> getResourcesForService(EClass svcClass) {
-        return Stream.concat(
-                Stream.concat(
-                        svcClass.getEAllAttributes().stream()
-                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE),
-                        svcClass.getEAllOperations().stream()
-                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE)
-                                .filter(Predicate
-                                        .not(ProviderPackage.Literals.SERVICE___EIS_SET__ESTRUCTURALFEATURE::equals))),
-                svcClass.getEAllReferences().stream().filter(EReference::isContainment).filter(ref -> {
-                    return ref != ProviderPackage.Literals.SERVICE__METADATA;
-                }).filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE));
+        return EMFUtil.getServiceResources(svcClass).stream();
     }
 
     /**

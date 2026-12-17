@@ -611,26 +611,46 @@ public class EMFUtil {
      * @return model name
      */
     public static String getModelName(EClass model) {
+        return EClassCache.of(model).getName(EMFUtil::readModelName);
+    }
+
+    private static String readModelName(EClass model) {
         EAnnotation modelAnnotation = model.getEAnnotation("model");
         if (modelAnnotation != null) {
             return modelAnnotation.getDetails().get("name");
         }
-        // Read the name in place: the merged view copies the whole metadata, and this
-        // method is called for every provider of every listing
-        EAnnotation metadataAnnotation = model.getEAnnotation(METADATA_ANNOTATION_SOURCE);
-        if (metadataAnnotation != null) {
-            String override = metadataAnnotation.getDetails().get(ORIGINAL_NAME_DETAIL);
-            if (override != null) {
-                return override;
-            }
-            for (EObject content : metadataAnnotation.getContents()) {
-                if (content instanceof ModelMetadata metadata) {
-                    return metadata.getOriginalName();
-                }
-            }
-            return null;
+        ModelMetadata metadata = (ModelMetadata) getMergedModelMetadataView(model);
+        if (metadata != null) {
+            return metadata.getOriginalName();
         }
         return model.getName();
+    }
+
+    /**
+     * The resources of a service: its attributes, then its operations, then its containment references, without those
+     * of EMF itself and the ones of the service base class that are not resources. The result is kept per class
+     * and is read only.
+     *
+     * @param svcClass the class of the service
+     * @return the resources of the service
+     */
+    public static List<ETypedElement> getServiceResources(EClass svcClass) {
+        return EClassCache.of(svcClass).getResources(EMFUtil::readServiceResources);
+    }
+
+    private static List<ETypedElement> readServiceResources(EClass svcClass) {
+        return Stream.concat(
+                Stream.concat(
+                        svcClass.getEAllAttributes().stream()
+                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE),
+                        svcClass.getEAllOperations().stream()
+                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE)
+                                .filter(Predicate
+                                        .not(ProviderPackage.Literals.SERVICE___EIS_SET__ESTRUCTURALFEATURE::equals))),
+                svcClass.getEAllReferences().stream().filter(EReference::isContainment)
+                        .filter(ref -> ref != ProviderPackage.Literals.SERVICE__METADATA)
+                        .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE))
+                .collect(Collectors.toList());
     }
 
     /**
