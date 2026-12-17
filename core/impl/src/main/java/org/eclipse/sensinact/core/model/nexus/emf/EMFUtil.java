@@ -607,6 +607,9 @@ public class EMFUtil {
      * <li>From the name of the {@link EClass}</li>
      * </ol>
      *
+     * The name is kept per class, see {@link EClassCache}: like the rest of the EMF model, it is read from the thread of
+     * the gateway.
+     *
      * @param model EClass of the model
      * @return model name
      */
@@ -619,9 +622,20 @@ public class EMFUtil {
         if (modelAnnotation != null) {
             return modelAnnotation.getDetails().get("name");
         }
-        ModelMetadata metadata = (ModelMetadata) getMergedModelMetadataView(model);
-        if (metadata != null) {
-            return metadata.getOriginalName();
+        // Read the name in place: the merged view copies the whole metadata, and this
+        // method is called for every provider of every listing
+        EAnnotation metadataAnnotation = model.getEAnnotation(METADATA_ANNOTATION_SOURCE);
+        if (metadataAnnotation != null) {
+            String override = metadataAnnotation.getDetails().get(ORIGINAL_NAME_DETAIL);
+            if (override != null) {
+                return override;
+            }
+            for (EObject content : metadataAnnotation.getContents()) {
+                if (content instanceof ModelMetadata metadata) {
+                    return metadata.getOriginalName();
+                }
+            }
+            return null;
         }
         return model.getName();
     }
@@ -629,7 +643,7 @@ public class EMFUtil {
     /**
      * The resources of a service: its attributes, then its operations, then its containment references, without those
      * of EMF itself and the ones of the service base class that are not resources. The result is kept per class
-     * and is read only.
+     * and is read only. Like the rest of the EMF model, it is read from the thread of the gateway.
      *
      * @param svcClass the class of the service
      * @return the resources of the service

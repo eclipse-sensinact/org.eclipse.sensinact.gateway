@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 
 import org.eclipse.emf.ecore.EAnnotation;
 import org.eclipse.emf.ecore.EClass;
+import org.eclipse.emf.ecore.EcoreFactory;
 import org.eclipse.emf.ecore.EOperation;
 import org.eclipse.emf.ecore.EReference;
 import org.eclipse.emf.ecore.ETypedElement;
@@ -139,6 +140,17 @@ class EClassCacheTest {
     }
 
     @Test
+    void testActionOfASuperTypeIsSeen() {
+        EClass parent = service();
+        EClass child = EMFUtil.createEClass("child", parent.getEPackage(), null, parent);
+        assertEquals(List.of("temperature", "label", "reset"), actual(child));
+        manager.getModel("cached").getServices().get("svc").createResource("act").withType(Double.class)
+                .withAction(List.of()).build();
+        assertEquals(expected(child), actual(child));
+        assertEquals(4, actual(child).size());
+    }
+
+    @Test
     void testNameIsKeptAndFollowsTheModel() {
         EClass model = nexus.getModel(EMFUtil.constructPackageUri("cached"), "cached").get();
         assertEquals("cached", EMFUtil.getModelName(model));
@@ -151,10 +163,21 @@ class EClassCacheTest {
     }
 
     @Test
+    void testNameFollowsTheDetailOfTheMetadataAnnotation() {
+        EClass model = nexus.getModel(EMFUtil.constructPackageUri("cached"), "cached").get();
+        assertEquals("cached", EMFUtil.getModelName(model));
+        EAnnotation metadata = model.getEAnnotation(EMFUtil.METADATA_ANNOTATION_SOURCE);
+        metadata.getDetails().put("originalName", "detailed");
+        assertEquals("detailed", EMFUtil.getModelName(model));
+        metadata.getDetails().put("originalName", "changed");
+        assertEquals("changed", EMFUtil.getModelName(model));
+    }
+
+    @Test
     void testNameFollowsTheAnnotation() {
         EClass model = nexus.getModel(EMFUtil.constructPackageUri("cached"), "cached").get();
         assertEquals("cached", EMFUtil.getModelName(model));
-        EAnnotation annotation = org.eclipse.emf.ecore.EcoreFactory.eINSTANCE.createEAnnotation();
+        EAnnotation annotation = EcoreFactory.eINSTANCE.createEAnnotation();
         annotation.setSource("model");
         annotation.getDetails().put("name", "annotated");
         model.getEAnnotations().add(annotation);
