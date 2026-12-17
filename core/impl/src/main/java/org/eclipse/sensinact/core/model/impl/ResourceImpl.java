@@ -87,7 +87,7 @@ public class ResourceImpl extends CommandScopedImpl implements Resource {
         if (feature instanceof EOperation) {
             return ResourceType.ACTION;
         } else if (feature instanceof EAttribute) {
-            ResourceMetadata metadata = ((ResourceMetadata) EMFUtil.getMergedModelMetadataView(feature));
+            ResourceMetadata metadata = ((ResourceMetadata) EMFUtil.getReadOnlyMetadataView(feature));
             if (metadata != null) {
                 return ResourceType.valueOf(metadata.getResourceType().getName());
             }
