@@ -29,12 +29,29 @@ public record ImmutableProviderSnapshot(String modelPackageUri, String model, St
         Instant snapshotTime, List<ServiceSnapshot> services, List<LinkedProviderSnapshot> linkedProviders) implements ProviderSnapshot {
 
     public ImmutableProviderSnapshot {
-        services = services == null ? List.of() : services.stream()
-                .map(s -> s instanceof ImmutableServiceSnapshot && s.getProvider() != null ? s : new ImmutableServiceSnapshot(this, s))
-                .toList();
-        linkedProviders = linkedProviders == null ? List.of() : linkedProviders.stream()
-                .map(lp -> lp instanceof ImmutableLinkedProviderSnapshot ? lp : new ImmutableLinkedProviderSnapshot(lp))
-                .toList();
+        // Loops and arrays: this runs for every provider of a listing
+        if (services == null || services.isEmpty()) {
+            services = List.of();
+        } else {
+            final ServiceSnapshot[] copies = new ServiceSnapshot[services.size()];
+            int i = 0;
+            for (ServiceSnapshot s : services) {
+                copies[i++] = s instanceof ImmutableServiceSnapshot && s.getProvider() != null ? s
+                        : new ImmutableServiceSnapshot(this, s);
+            }
+            services = List.of(copies);
+        }
+        if (linkedProviders == null || linkedProviders.isEmpty()) {
+            linkedProviders = List.of();
+        } else {
+            final LinkedProviderSnapshot[] copies = new LinkedProviderSnapshot[linkedProviders.size()];
+            int i = 0;
+            for (LinkedProviderSnapshot lp : linkedProviders) {
+                copies[i++] = lp instanceof ImmutableLinkedProviderSnapshot ? lp
+                        : new ImmutableLinkedProviderSnapshot(lp);
+            }
+            linkedProviders = List.of(copies);
+        }
     }
 
     @Override
