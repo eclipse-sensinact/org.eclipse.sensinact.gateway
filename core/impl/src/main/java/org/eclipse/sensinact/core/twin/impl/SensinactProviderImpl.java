@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.eclipse.emf.ecore.EClass;
@@ -53,9 +54,22 @@ public class SensinactProviderImpl extends CommandScopedImpl implements Sensinac
     public Map<String, SensinactEMFService> getServices() {
         checkValid();
 
-        return nexus.getDefinedServiceForProvider(provider).entrySet().stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, e -> new SensinactServiceImpl(active, this, provider,
-                        e.getKey(), e.getValue(), nexus, promiseFactory)));
+        // The twins are made when they are read, from the services declared when the first one is asked
+        final Map<String, EClass>[] declared = newHolder();
+        final Supplier<Map<String, EClass>> services = () -> {
+            if (declared[0] == null) {
+                declared[0] = nexus.getDefinedServiceForProvider(provider);
+            }
+            return declared[0];
+        };
+        return new LazyMap<>(() -> services.get().keySet().iterator(),
+                name -> services.get().containsKey(name) ? new SensinactServiceImpl(active, this, provider, name,
+                        services.get().get(name), nexus, promiseFactory) : null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, EClass>[] newHolder() {
+        return new Map[1];
     }
 
     @Override
