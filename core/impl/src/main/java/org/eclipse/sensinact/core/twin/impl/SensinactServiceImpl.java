@@ -12,11 +12,11 @@
 **********************************************************************/
 package org.eclipse.sensinact.core.twin.impl;
 
+import java.util.Iterator;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Collectors;
 
 import org.eclipse.emf.ecore.EClass;
 import org.eclipse.emf.ecore.ETypedElement;
@@ -51,9 +51,19 @@ public class SensinactServiceImpl extends CommandScopedImpl implements Sensinact
     @Override
     public Map<String, SensinactResource> getResources() {
         checkValid();
-        return nexus.getResourcesForService(service)
-                .collect(Collectors.toMap(ETypedElement::getName, a -> new SensinactResourceImpl(active, this, provider,
-                        serviceName, a, a.getEType().getInstanceClass(), nexus, promiseFactory)));
+        // The twins are made when they are read: a caller that only needs the names, or the first resource,
+        // does not pay for all of them
+        final EClass serviceClass = service;
+        return new LazyMap<>(() -> LazyMap.namesOf(nexus.iterateResourcesForService(serviceClass)), name -> {
+            for (Iterator<ETypedElement> found = nexus.iterateResourcesForService(serviceClass); found.hasNext();) {
+                ETypedElement a = found.next();
+                if (name.equals(a.getName())) {
+                    return new SensinactResourceImpl(active, this, provider, serviceName, a,
+                            a.getEType().getInstanceClass(), nexus, promiseFactory);
+                }
+            }
+            return null;
+        });
     }
 
     @Override

@@ -22,10 +22,12 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -1148,17 +1150,78 @@ public class ModelNexus {
     }
 
     public Stream<ETypedElement> getResourcesForService(EClass svcClass) {
-        return Stream.concat(
-                Stream.concat(
-                        svcClass.getEAllAttributes().stream()
-                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE),
-                        svcClass.getEAllOperations().stream()
-                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE)
-                                .filter(Predicate
-                                        .not(ProviderPackage.Literals.SERVICE___EIS_SET__ESTRUCTURALFEATURE::equals))),
-                svcClass.getEAllReferences().stream().filter(EReference::isContainment).filter(ref -> {
-                    return ref != ProviderPackage.Literals.SERVICE__METADATA;
-                }).filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE));
+        return EMFUtil.getServiceResources(svcClass).stream();
+    }
+
+    /**
+     * The same resources as {@link #getResourcesForService(EClass)}, in the same order, read one at a time with no
+     * stream: a caller that stops at the first one, or only needs the names, makes as few as it reads.
+     *
+     * @param svcClass the class of the service
+     * @return an iterator over the attributes, then the operations, then the containment references of the class
+     */
+    public Iterator<ETypedElement> iterateResourcesForService(EClass svcClass) {
+        final List<EAttribute> attributes = svcClass.getEAllAttributes();
+        final List<EOperation> operations = svcClass.getEAllOperations();
+        final List<EReference> references = svcClass.getEAllReferences();
+        return new Iterator<>() {
+            private int phase;
+            private int index;
+            private ETypedElement next = advance();
+
+            private ETypedElement advance() {
+                while (true) {
+                    switch (phase) {
+                    case 0:
+                        while (index < attributes.size()) {
+                            EAttribute attribute = attributes.get(index++);
+                            if (attribute.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE) {
+                                return attribute;
+                            }
+                        }
+                        break;
+                    case 1:
+                        while (index < operations.size()) {
+                            EOperation operation = operations.get(index++);
+                            if (operation.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE
+                                    && !ProviderPackage.Literals.SERVICE___EIS_SET__ESTRUCTURALFEATURE
+                                            .equals(operation)) {
+                                return operation;
+                            }
+                        }
+                        break;
+                    case 2:
+                        while (index < references.size()) {
+                            EReference reference = references.get(index++);
+                            if (reference.isContainment() && reference != ProviderPackage.Literals.SERVICE__METADATA
+                                    && reference.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE) {
+                                return reference;
+                            }
+                        }
+                        break;
+                    default:
+                        return null;
+                    }
+                    phase++;
+                    index = 0;
+                }
+            }
+
+            @Override
+            public boolean hasNext() {
+                return next != null;
+            }
+
+            @Override
+            public ETypedElement next() {
+                if (next == null) {
+                    throw new NoSuchElementException();
+                }
+                ETypedElement current = next;
+                next = advance();
+                return current;
+            }
+        };
     }
 
     public EOperation createActionResource(EClass serviceEClass, String name, Class<?> type,

@@ -14,7 +14,6 @@
 package org.eclipse.sensinact.core.impl.snapshot;
 
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -81,9 +80,9 @@ public class ResourceSnapshotImpl extends AbstractSnapshot implements ResourceSn
 
         Service modelService = parent.getModelService();
         Metadata rcMetadata = modelService == null ? null : modelService.getMetadata().get(rcFeature);
-        final Map<String, Object> rcMeta = new HashMap<>();
-        rcMeta.putAll(EMFUtil.toMetadataAttributesToMap(rcMetadata, rcFeature));
-        this.metadata = rcMeta;
+        // Made now: the stored metadata is live and is not thread safe, a snapshot must keep the values it had.
+        // The map is already a new one, so it is not copied again
+        this.metadata = EMFUtil.toMetadataAttributesToMap(rcMetadata, rcFeature);
     }
 
     @Override

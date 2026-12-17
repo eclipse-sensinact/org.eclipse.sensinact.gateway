@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import org.eclipse.emf.ecore.EClass;
@@ -53,9 +54,13 @@ public class SensinactProviderImpl extends CommandScopedImpl implements Sensinac
     public Map<String, SensinactEMFService> getServices() {
         checkValid();
 
-        return nexus.getDefinedServiceForProvider(provider).entrySet().stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, e -> new SensinactServiceImpl(active, this, provider,
-                        e.getKey(), e.getValue(), nexus, promiseFactory)));
+        // The twins are made when they are read, from the services declared when they are read: a kept map sees a
+        // service added to the model or to a dynamic provider, as a kept map of resources sees a new resource
+        return new LazyMap<>(() -> nexus.getDefinedServiceForProvider(provider).keySet().iterator(), name -> {
+            final EClass declared = nexus.getDefinedServiceForProvider(provider).get(name);
+            return declared == null ? null
+                    : new SensinactServiceImpl(active, this, provider, name, declared, nexus, promiseFactory);
+        });
     }
 
     @Override

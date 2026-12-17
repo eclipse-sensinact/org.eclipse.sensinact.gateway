@@ -117,7 +117,8 @@ public class EMFUtil {
     }
 
     public static Map<String, Object> toMetadataAttributesToMap(Metadata metadata, EModelElement element) {
-        Map<String, Object> attributes = new HashMap<>();
+        // Sized for the attributes of the metadata of a resource and a few more entries, so it does not grow
+        Map<String, Object> attributes = new HashMap<>(32);
 
         // Get merged (extra | details) metadata
         NexusMetadata nexusMetadata = getReadOnlyMetadataView(element);
@@ -128,7 +129,12 @@ public class EMFUtil {
 
         // Use provided metadata
         if (metadata != null) {
-            attributes.putAll(toEObjectAttributesToMap(metadata, false, List.of(), null, null));
+            // Same attributes as toEObjectAttributesToMap, put directly: the map and the stream it needs are costly
+            for (EAttribute attribute : metadata.eClass().getEAllAttributes()) {
+                if (attribute.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE) {
+                    attributes.put(attribute.getName(), metadata.eGet(attribute));
+                }
+            }
             for (Entry<String, MetadataValue> entry : metadata.getExtra()) {
                 attributes.put(entry.getKey(), entry.getValue().getValue());
             }
@@ -607,10 +613,17 @@ public class EMFUtil {
      * <li>From the name of the {@link EClass}</li>
      * </ol>
      *
+     * The name is kept per class, see {@link EClassCache}: like the rest of the EMF model, it is read from the thread of
+     * the gateway.
+     *
      * @param model EClass of the model
      * @return model name
      */
     public static String getModelName(EClass model) {
+        return EClassCache.of(model).getName(EMFUtil::readModelName);
+    }
+
+    private static String readModelName(EClass model) {
         EAnnotation modelAnnotation = model.getEAnnotation("model");
         if (modelAnnotation != null) {
             return modelAnnotation.getDetails().get("name");
@@ -631,6 +644,33 @@ public class EMFUtil {
             return null;
         }
         return model.getName();
+    }
+
+    /**
+     * The resources of a service: its attributes, then its operations, then its containment references, without those
+     * of EMF itself and the ones of the service base class that are not resources. The result is kept per class
+     * and is read only. Like the rest of the EMF model, it is read from the thread of the gateway.
+     *
+     * @param svcClass the class of the service
+     * @return the resources of the service
+     */
+    public static List<ETypedElement> getServiceResources(EClass svcClass) {
+        return EClassCache.of(svcClass).getResources(EMFUtil::readServiceResources);
+    }
+
+    private static List<ETypedElement> readServiceResources(EClass svcClass) {
+        return Stream.concat(
+                Stream.concat(
+                        svcClass.getEAllAttributes().stream()
+                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE),
+                        svcClass.getEAllOperations().stream()
+                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE)
+                                .filter(Predicate
+                                        .not(ProviderPackage.Literals.SERVICE___EIS_SET__ESTRUCTURALFEATURE::equals))),
+                svcClass.getEAllReferences().stream().filter(EReference::isContainment)
+                        .filter(ref -> ref != ProviderPackage.Literals.SERVICE__METADATA)
+                        .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE))
+                .collect(Collectors.toList());
     }
 
     /**
