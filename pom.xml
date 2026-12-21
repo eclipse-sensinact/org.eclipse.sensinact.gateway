@@ -158,7 +158,7 @@
     <aries.tx-control.version>1.0.1</aries.tx-control.version>
     <felix.servlet.version>2.1.0</felix.servlet.version>
     <antlr.version>4.12.0</antlr.version>
-    <metrics.version>4.2.19</metrics.version>
+    <metrics.version>4.2.40</metrics.version>
     <jts.version>1.20.0</jts.version>
 
     <!-- Northbound dependencies -->
