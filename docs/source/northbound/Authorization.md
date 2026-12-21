@@ -9,6 +9,12 @@ An authorization engine can provide two kinds of authorizers:
 
 It is possible to use the same object to implement both the PreAuthorizer and Authorizer.
 
+```{warning}
+Breaking change since the M1 milestone: calling an action resource now asks the PreAuthorizer and the Authorizer for the `ACT` level.
+Before, any session could call an action over the WebSocket, and over REST as soon as it could describe it.
+An engine or a policy that does not grant `ACT` now refuses the actions: this is the case of the `DENY_ALL` default policy, and of Casbin with `allowByDefault` set to false for users without an `ACT` policy.
+```
+
 ## Casbin Authorization Engine
 
 Eclipse sensiNact provides an authorization engine implementation based on [jCasbin](https://github.com/casbin/jcasbin), `org.eclipse.sensinact.gateway.northbound.security.authorization-casbin`.
@@ -32,6 +38,10 @@ The Casbin policies format used byu Eclipse sensiNact is as follows:
 - `operations`: the permission level (`DESCRIBE`, `READ`, `UPDATE`, `ACT`). It is possible to indicate multiple levels in a pipe-separated list (`DESCRIBE|READ|UPDATE`)
 - `effect`: the policy effect (`allow` or `deny`)
 - `priority`: the priority of the rule, the lower the value, the higher the priority
+
+Calling an action resource, over REST or the WebSocket, needs `ACT` on that resource: `DESCRIBE` only lets a user see it.
+With `allowByDefault` set to false, users can call only the actions a policy grants them `ACT` on, for example:
+`role:user, *, *, *, *, *, ACT, allow, 1000` for every action, or the `role:manager` line of the sample below for some of them.
 
 ### Sample configuration
 

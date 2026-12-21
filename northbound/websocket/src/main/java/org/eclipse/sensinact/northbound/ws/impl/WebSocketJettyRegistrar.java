@@ -73,8 +73,25 @@ public class WebSocketJettyRegistrar extends JettyWebSocketServlet implements Fi
 
     private static final long serialVersionUID = 1L;
 
+    /**
+     * Component configuration. The component has no modified method: any
+     * configuration change restarts it and closes the open connections, so new
+     * values apply to the connections made after the change.
+     */
     @interface Config {
         boolean allow_anonymous() default false;
+
+        /**
+         * {@return the maximum number of messages waiting to be sent to a client
+         * before it is disconnected, must be positive}
+         */
+        int outbound_max_messages() default WebSocketEndpoint.DEFAULT_MAX_QUEUED_MESSAGES;
+
+        /**
+         * {@return the maximum number of characters waiting to be sent to a client
+         * before it is disconnected, must be positive}
+         */
+        long outbound_max_characters() default WebSocketEndpoint.DEFAULT_MAX_QUEUED_CHARACTERS;
     }
 
     @Reference
@@ -106,7 +123,19 @@ public class WebSocketJettyRegistrar extends JettyWebSocketServlet implements Fi
     @Activate
     void activate(final Config config) {
         this.config = config;
-        sessionPool = new WebSocketCreator(sessionManager, queryHandler);
+        int maxMessages = config.outbound_max_messages();
+        if (maxMessages <= 0) {
+            LOG.warn("Invalid outbound.max.messages {}, using the default {}", maxMessages,
+                    WebSocketEndpoint.DEFAULT_MAX_QUEUED_MESSAGES);
+            maxMessages = WebSocketEndpoint.DEFAULT_MAX_QUEUED_MESSAGES;
+        }
+        long maxCharacters = config.outbound_max_characters();
+        if (maxCharacters <= 0) {
+            LOG.warn("Invalid outbound.max.characters {}, using the default {}", maxCharacters,
+                    WebSocketEndpoint.DEFAULT_MAX_QUEUED_CHARACTERS);
+            maxCharacters = WebSocketEndpoint.DEFAULT_MAX_QUEUED_CHARACTERS;
+        }
+        sessionPool = new WebSocketCreator(sessionManager, queryHandler, maxMessages, maxCharacters);
     }
 
     @Deactivate

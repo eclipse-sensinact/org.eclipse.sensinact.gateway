@@ -43,6 +43,7 @@ import org.eclipse.emf.ecore.resource.ResourceSet;
 import org.eclipse.emf.ecore.resource.impl.URIMappingRegistryImpl;
 import org.eclipse.emf.ecore.util.EcoreUtil;
 import org.eclipse.emf.ecore.xmi.XMLResource;
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.eclipse.sensinact.core.command.impl.ActionHandler;
 import org.eclipse.sensinact.core.emf.twin.SensinactEMFProvider;
 import org.eclipse.sensinact.core.emf.util.EMFTestUtil;
@@ -299,11 +300,12 @@ public class SensinactTwinTest {
                     resource.getArguments());
 
             Map<String, Object> arguments = Map.of("foo", "bar", "foobar", Instant.now());
+            SensinactUser user = Mockito.mock(SensinactUser.class);
 
-            Mockito.when(actionHandler.act(EMFUtil.constructPackageUri(TEST_MODEL), TEST_MODEL, TEST_PROVIDER, TEST_SERVICE, TEST_ACTION_RESOURCE, arguments))
+            Mockito.when(actionHandler.act(EMFUtil.constructPackageUri(TEST_MODEL), TEST_MODEL, TEST_PROVIDER, TEST_SERVICE, TEST_ACTION_RESOURCE, arguments, user))
                     .thenReturn(promiseFactory.<Object>resolved(4.2D).delay(1000));
 
-            Promise<Object> act = resource.act(arguments);
+            Promise<Object> act = resource.act(arguments, user);
 
             assertFalse(act.isDone());
             assertEquals(4.2D, act.getValue());
@@ -538,7 +540,8 @@ public class SensinactTwinTest {
             Predicate<ResourceSnapshot> p = r -> "foo".equals(r.getName());
 
             List<ProviderSnapshot> list = twinImpl.filteredSnapshot(null, null, null, p);
-            assertEquals(1, list.size());
+            assertEquals(2, list.size());
+            ProviderSnapshot ps = list.stream().filter(s -> s.getName().equals("sensor")).findFirst().get();
             assertEquals(2, list.get(0).getServices().size());
             ServiceSnapshot serviceSnapshot = list.get(0).getService(TEST_SERVICE);
             assertNotNull(serviceSnapshot);

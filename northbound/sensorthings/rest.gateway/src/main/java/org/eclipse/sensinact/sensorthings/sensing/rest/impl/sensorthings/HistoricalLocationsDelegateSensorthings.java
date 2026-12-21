@@ -64,6 +64,9 @@ public class HistoricalLocationsDelegateSensorthings extends AbstractDelegate {
         ProviderSnapshot providerSnapshot = validateAndGetProvider(provider);
         ResourceSnapshot location = providerSnapshot.getResource(DtoMapperSimple.SERVICE_ADMIN,
                 DtoMapperSimple.LOCATION);
+        if (!location.isSet()) {
+            throw new NotFoundException();
+        }
         Instant resourceStamp = location.getValue().getTimestamp().truncatedTo(ChronoUnit.MILLIS);
         if (isHistoryMemory() && getCacheHistoricalLocation().getDto(id) != null) {
             Optional<HistoricalLocation> historicalLocation = getSensorThingDtoMapper().toHistoricalLocation(
@@ -144,7 +147,7 @@ public class HistoricalLocationsDelegateSensorthings extends AbstractDelegate {
                 throw new BadRequestException();
             }
             ResultList<HistoricalLocation> list = HistoryResourceHelperSensorthings.loadHistoricalLocations(
-                    getSession(), getSensorThingDtoMapper(), getMapper(), uriInfo, getExpansions(), filter,
+                    getSession(), getSensorThingDtoMapper(), getMapper(), uriInfo, requestContext, getExpansions(), filter,
                     List.of(thingProvider), id2, getHistoryProvider(), getMaxResult(),
                     getCacheHistoricalLocationIfHistoryMemory());
             if (list.value().isEmpty())
@@ -194,7 +197,7 @@ public class HistoricalLocationsDelegateSensorthings extends AbstractDelegate {
             ICriterion filter = parseFilter(HISTORICAL_LOCATIONS);
             ProviderSnapshot providerSnapshot = validateAndGetProvider(provider);
             ResultList<HistoricalLocation> list = HistoryResourceHelperSensorthings.loadHistoricalLocations(
-                    getSession(), getSensorThingDtoMapper(), getMapper(), uriInfo, getExpansions(), filter,
+                    getSession(), getSensorThingDtoMapper(), getMapper(), uriInfo, requestContext, getExpansions(), filter,
                     providerSnapshot, getHistoryProvider(), getMaxResult(),
                     getCacheHistoricalLocationIfHistoryMemory());
             if (list.value().isEmpty())

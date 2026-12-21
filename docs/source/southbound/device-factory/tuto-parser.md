@@ -35,7 +35,7 @@ This `IDeviceMappingParser` interface defines only one method:
 The parser will extract records from the payload. Usually, we consider one record per provider update, but it is also possible to have one record per service or even per resource.
 Note that it is not possible to have one record for multiple providers.
 
-A parser record must implement the `org.eclipse.sensinact.gateway.southbound.device.factory.IDeviceMappingRecord` interface that defined 2 methods:
+A parser record must implement the `org.eclipse.sensinact.gateway.southbound.device.factory.IDeviceMappingRecord` interface that defines 2 methods, and a third one with a default implementation:
 * ```java
   Object getField(RecordPath field, DeviceMappingOptionsDTO options)
   ```
@@ -51,6 +51,16 @@ A parser record must implement the `org.eclipse.sensinact.gateway.southbound.dev
   It accepts the following arguments:
   * `field`: path to the value, as defined in the device mapping configuration. This also contains the expected value type, the default value...
   * `options`: device mapping options as given in the configuration: numbers locale, date/time format...
+
+* ```java
+  boolean hasField(RecordPath field)
+  ```
+  This method tells if the field exists in the record, even with a `null` value.
+  The device factory uses it to apply the [missing value policies](core.md#missing-and-invalid-values).
+  The default implementation returns `true`: a parser that doesn't override it reads every missing field as a `null` value.
+
+`getField` and `getFieldString` must return `null` for a missing field: the device factory applies the default value of the entry itself, according to its policies.
+A value that can't be converted to the expected type must throw an exception: the device factory handles it according to the conversion policies.
 
 Each parser should implement its own Record object.
 
@@ -96,7 +106,7 @@ We will add the feature submodule later.
   <version>0.0.2</version>
   <packaging>pom</packaging>
   <name>Custom Device Factory Parser - Parent</name>
-  <description>Parent project of the Eclipse sensiNact sample to write a parser for the Device Factory</description>
+  <description>Parent project of the Eclipse sensiNact™ sample to write a parser for the Device Factory</description>
 
   <!-- Definition of the submodules. We'll add the feature module afterwards -->
   <modules>
@@ -714,7 +724,7 @@ This will ensure it is visible by other Maven projects and ease the creation of 
 #### Setup a sensiNact instance
 
 1. Download or generate the Eclipse distribution file
-   * To generate it, [clone](https://github.com/eclipse/org.eclipse.sensinact.gateway) and build the project and get the `distribution/assembly/target/gateway.zip` file
+   * To generate it, [clone](https://github.com/eclipse-sensinact/org.eclipse.sensinact.gateway) and build the project and get the `distribution/assembly/target/gateway.zip` file
 2. Decompress it somewhere, we'll call the folder containing `start.sh`: `${SENSINACT_HOME}`.
 3. Copy your JSON feature file (`custom-parser-feature.json`) in `${SENSINACT_HOME}/features`
 4. Copy the content of `feature/target/repository` in `${SENSINACT_HOME}/repository`

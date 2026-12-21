@@ -14,21 +14,16 @@ package org.eclipse.sensinact.gateway.feature.integration.history.timescale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.abort;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.StringReader;
-import java.net.ConnectException;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
-import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -121,18 +116,16 @@ class TimescaleHistoryFeatureIntegrationTest {
 
     @Test
     void testHttp() throws Exception {
-        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:8083/sensinact")).GET().build();
 
         // Wait for an Http endpoint
-        waitFor(client, request);
+        waitFor(request);
 
         request = HttpRequest
                 .newBuilder(URI.create(
                         "http://localhost:8083/sensinact/providers/temp_1/services/sensor/resources/temperature/GET"))
                 .GET().build();
-        waitFor(client, request);
+        waitFor(request);
 
         // Now wait for at least one historic value to be recorded
         Thread.sleep(3000);
@@ -143,7 +136,7 @@ class TimescaleHistoryFeatureIntegrationTest {
                         "[{\"name\": \"provider\", \"value\": \"temp_1\"}, {\"name\": \"service\", \"value\": \"sensor\"}, {\"name\": \"resource\", \"value\": \"temperature\"}]"))
                 .header("Content-Type", "application/json").build();
 
-        JsonObject result = waitFor(client, request);
+        JsonObject result = waitFor(request);
 
         JsonObject timedValue = result.getJsonObject("response");
 
@@ -161,33 +154,14 @@ class TimescaleHistoryFeatureIntegrationTest {
 
     }
 
-    private JsonObject waitFor(HttpClient client, HttpRequest request) throws IOException, InterruptedException {
-        JsonObject result = null;
-        boolean found = false;
-        for (int i = 0; i < 10; i++) {
-            if (!server.isAlive()) {
-                fail("Server process lost");
-            }
+    private JsonObject waitFor(HttpRequest request) throws IOException, InterruptedException {
+        return parse(server.awaitResponse(request,
+                r -> 200 == r.statusCode() && 200 == parse(r).getInt("statusCode")));
+    }
 
-            try {
-                HttpResponse<String> response = client.send(request, BodyHandlers.ofString());
-                if (200 == response.statusCode()) {
-                    try (JsonReader jr = JsonProvider.provider().createReader(new StringReader(response.body()))) {
-                        result = jr.readObject();
-                    }
-                    if (result.getInt("statusCode") == 200) {
-                        found = true;
-                        break;
-                    } else {
-                        result = null;
-                    }
-                }
-            } catch (ConnectException | HttpConnectTimeoutException timeout) {
-                // Just try again in a little while
-            }
-            Thread.sleep(1000);
+    private JsonObject parse(HttpResponse<String> response) {
+        try (JsonReader jr = JsonProvider.provider().createReader(new StringReader(response.body()))) {
+            return jr.readObject();
         }
-        assertTrue(found, "Did not contact the server");
-        return result;
     }
 }

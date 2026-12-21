@@ -25,7 +25,7 @@ import java.util.Objects;
  * METADATA/&lt;model&gt;/&lt;provider&gt;/&lt;service&gt;/&lt;resource&gt;
  */
 public record ResourceMetaDataNotification(String modelPackageUri, String model, String provider,
-        String service, String resource, Map<String, Object> oldValues,
+        String service, String resource, Object data, Map<String, Object> oldValues,
         Map<String, Object> newValues, Instant timestamp) implements ResourceNotification {
 
     @Override
@@ -34,7 +34,9 @@ public record ResourceMetaDataNotification(String modelPackageUri, String model,
         Objects.requireNonNull(provider);
         Objects.requireNonNull(service);
         Objects.requireNonNull(resource);
-        return String.format("METADATA/%s/%s/%s/%s", model, provider, service, resource);
+        return String.format("METADATA/%s/%s/%s/%s",
+                TopicUtils.escapeTopicPart(model, false), TopicUtils.escapeTopicPart(provider, false),
+                TopicUtils.escapeTopicPart(service, false), TopicUtils.escapeTopicPart(resource, false));
     }
 
 }

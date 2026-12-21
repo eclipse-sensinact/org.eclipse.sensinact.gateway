@@ -23,12 +23,20 @@ services:
 
   database:
     image: postgis/postgis:16-3.4-alpine
+    # Explicit value: rootless Podman 6 refuses the "exec" of the healthcheck in a
+    # container created without one. 100 is the floor that systemd sets for user
+    # sessions (OOMScoreAdjust=100 in user@.service), which an unprivileged process
+    # cannot go below. Rootful Docker accepts any value.
+    oom_score_adj: 100
     environment:
       - POSTGRES_DB=sensorthings
       - POSTGRES_USER=sensorthings
       - POSTGRES_PASSWORD=ChangeMe
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -d sensorthings -U sensorthings "]
+      # Over TCP: the temporary server of the database initialisation only
+      # listens on the Unix socket, and would be seen as ready
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -d sensorthings -U sensorthings"]
       interval: 2s
       timeout: 2s
       retries: 10
+      start_period: 60s

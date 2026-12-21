@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.UUID;
@@ -71,6 +72,17 @@ public class MqttClientHandler implements MqttCallback {
     private int reconnectDelayMs;
 
     /**
+     * Max reconnection delay in milliseconds
+     */
+    private int reconnectMaxDelayMs;
+
+    /**
+     * Number of consecutive connect failures, used to adjust the reconnect delay.
+     * This is 0 if the connection is currently established.
+     */
+    private AtomicInteger nbConsecutiveConnectFailures;
+
+    /**
      * Reconnection task
      */
     private Timer reconnectTimer;
@@ -87,6 +99,12 @@ public class MqttClientHandler implements MqttCallback {
     private String[] topics;
 
     private String clientId;
+
+    /**
+     * Names this handler and its broker in the log messages, as the messages of
+     * the device factory name their source
+     */
+    private String source;
 
     private MqttConnectOptions connectOptions;
 
@@ -132,7 +150,14 @@ public class MqttClientHandler implements MqttCallback {
         } else if (reconnectDelayMs > Duration.ofHours(1).toMillis()) {
             reconnectDelayMs = (int) Duration.ofHours(1).toMillis();
         }
-        final String broker = makeBrokerUri(config);
+        reconnectMaxDelayMs = config.client_reconnect_max_delay();
+        if (reconnectMaxDelayMs < reconnectDelayMs) {
+            reconnectMaxDelayMs = reconnectDelayMs;
+        } else if (reconnectMaxDelayMs > Duration.ofHours(24).toMillis()) {
+            reconnectMaxDelayMs = (int) Duration.ofHours(24).toMillis();
+        }
+        nbConsecutiveConnectFailures = new AtomicInteger(0);
+        final String brokerUri = makeBrokerUri(config);
         clientId = makeClientId(config);
         topics = config.topics();
         if (topics == null || topics.length == 0) {
@@ -147,27 +172,32 @@ public class MqttClientHandler implements MqttCallback {
             handlerId = configId;
         }
 
+        source = "MQTT handler '" + handlerId + "' (" + brokerUri + ")";
+
         connectOptions = setupOptions(config);
 
         // Start client (blocking)
         logger.debug("Connecting MQTT client with ID {}", clientId);
-        client = new MqttClient(broker, clientId);
+        client = new MqttClient(brokerUri, clientId);
         client.setCallback(this);
         client.setManualAcks(true);
         try {
             client.connect(connectOptions);
+            subscribe();
+            nbConsecutiveConnectFailures.set(0);
         } catch (MqttException e) {
             if (e.getCause() instanceof ConnectException) {
                 connectionLost(e);
-                logger.warn("MQTT client {} started, but currently unconnected", clientId);
+                logger.warn("{}: client {} started, but currently unconnected", source, clientId);
                 return;
             } else {
-                // We fail to start due to the misconfiguration
+                // We fail to start due to the misconfiguration: name the handler, as SCR
+                // only reports that the activate method failed
+                logger.error("{}: client {} failed to connect to the broker, the handler is not started: {}{}",
+                        source, clientId, e.getMessage(), e.getCause() == null ? "" : " (" + e.getCause() + ")");
                 throw e;
             }
         }
-
-        subscribe();
 
         // All done
         logger.info("MQTT client {} started", clientId);
@@ -180,7 +210,8 @@ public class MqttClientHandler implements MqttCallback {
             try {
                 client.subscribe(topic);
             } catch (MqttException e) {
-                logger.error("MQTT Client {} is unable to subscribe to topic {}", clientId, topic);
+                logger.error("{}: client {} is unable to subscribe to topic {}: {}", source, clientId, topic,
+                        e.getMessage());
             }
         }
     }
@@ -222,9 +253,18 @@ public class MqttClientHandler implements MqttCallback {
             options.setPassword(userPass.toCharArray());
         }
 
-        // Setup certificate-based authentication
-        if (config.auth_keystore_path() != null || config.auth_clientcert_path() != null) {
-            options.setSocketFactory(SSLUtils.setupSSLSocketFactory(config));
+        // Setup TLS, for the server and/or the client authentication
+        if (SSLUtils.hasTlsSettings(config)) {
+            try {
+                options.setSocketFactory(SSLUtils.setupSSLSocketFactory(config));
+            } catch (Exception e) {
+                // Fails before the connection: name the handler, as SCR only reports
+                // that the activate method failed. Only the message is logged, never
+                // the passwords or the content of the stores
+                logger.error("{}: the TLS configuration cannot be loaded, the handler is not started: {}{}", source,
+                        e.getMessage(), e.getCause() == null ? "" : " (" + e.getCause() + ")");
+                throw e;
+            }
         }
 
         return options;
@@ -242,7 +282,7 @@ public class MqttClientHandler implements MqttCallback {
             throw new IllegalArgumentException("No MQTT host given");
         }
 
-        final boolean clientAuth = config.auth_keystore_path() != null || config.auth_clientcert_path() != null;
+        final boolean tls = SSLUtils.hasTlsSettings(config);
         String protocol = config.protocol();
         if (protocol == null || protocol.isBlank()) {
             protocol = "tcp";
@@ -250,13 +290,13 @@ public class MqttClientHandler implements MqttCallback {
             protocol = protocol.strip().toLowerCase();
         }
 
-        if (clientAuth) {
+        if (tls) {
             if ("tcp".equals(protocol)) {
                 protocol = "ssl";
             } else if ("ws".equals(protocol)) {
                 protocol = "wss";
-            } else {
-                logger.warn("Trying to use client authentication on an unsecure connection.");
+            } else if (!"ssl".equals(protocol) && !"wss".equals(protocol)) {
+                logger.warn("Trying to use TLS settings on an unsecure connection.");
             }
         }
 
@@ -281,7 +321,17 @@ public class MqttClientHandler implements MqttCallback {
      */
     @Override
     public void connectionLost(final Throwable cause) {
-        logger.warn("Connection to MQTT broker lost: {}. Waiting before reconnecting.", cause.getMessage());
+        long delayMs = reconnectDelayMs;
+        int nbFailures = nbConsecutiveConnectFailures.incrementAndGet();
+        for (int i = 0; i < nbFailures-1; i++) {
+            delayMs = delayMs * 2;
+            if (delayMs >= reconnectMaxDelayMs) {
+                delayMs = reconnectMaxDelayMs;
+                break;
+            }
+        }
+        logger.warn("{}: Connection to the broker lost: {}. {} tries so far, wait {}ms before reconnecting.", source,
+                cause.getMessage(), nbFailures, delayMs);
 
         if (reconnectTimer != null) {
             reconnectTimer.cancel();
@@ -294,36 +344,41 @@ public class MqttClientHandler implements MqttCallback {
             public void run() {
                 try {
                     if (client == null) {
-                        logger.error("Trying to reconnect a null client.");
+                        logger.error("{}: Trying to connect a null client.", source);
                         return;
                     }
                     client.connect(connectOptions);
+                    subscribe();
+                    nbConsecutiveConnectFailures.set(0);
                 } catch (MqttException e) {
-                    if (e.getCause() instanceof ConnectException) {
-                        logger.error("Error trying to reconnect to MQTT broker: {}", e.getMessage(), e);
-                        connectionLost(e);
+                    if (e.getReasonCode() == MqttException.REASON_CODE_CLIENT_CLOSED) {
+                        // REASON_CODE_CLIENT_CLOSED means the handler was shut down, so it should not be retried.
+                        return;
                     } else {
-                        logger.error(
-                                "Fatal error trying to reconnect to MQTT broker: {}. No further reconnection will be attempted",
-                                e.getMessage(), e);
+                        logger.error("{}: Error trying to connect to the broker: {}", source, e.getMessage(), e);
+                        connectionLost(e);
                     }
-                    return;
                 }
-                subscribe();
             }
-        }, reconnectDelayMs);
+        }, delayMs);
     }
 
     @Override
     public void messageArrived(String topic, MqttMessage message) throws Exception {
+        // deactivate() can clear the field while the listeners are running
+        final MqttClient currentClient = client;
+        if (currentClient == null) {
+            logger.warn("{}: Ignoring MQTT message on topic=[{}], the handler is stopped", source, topic);
+            return;
+        }
+
         // Prepare the message
         if (message.isDuplicate()) {
             logger.warn("Ignoring duplicate MQTT message on topic=[{}]: {}", topic, message);
-            client.messageArrivedComplete(message.getId(), message.getQos());
+            currentClient.messageArrivedComplete(message.getId(), message.getQos());
             return;
         }
         final SensiNactMqttMessage snMessage = new SensiNactMqttMessage(handlerId, topic, message);
-        client.messageArrivedComplete(message.getId(), message.getQos());
 
         Map<IMqttMessageListener, Predicate<String>> listenersCopy;
         synchronized(lock) {
@@ -342,6 +397,8 @@ public class MqttClientHandler implements MqttCallback {
                 }
             }
         }
+        // Acknowledge once the message is processed
+        currentClient.messageArrivedComplete(message.getId(), message.getQos());
     }
 
     /**

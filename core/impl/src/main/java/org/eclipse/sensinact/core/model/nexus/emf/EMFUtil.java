@@ -85,6 +85,8 @@ public class EMFUtil {
     /** METADATA2 */
     public static final String METADATA_ANNOTATION_SOURCE = "Metadata";
 
+    private static final String ORIGINAL_NAME_DETAIL = "originalName";
+
     private static final Logger LOG = LoggerFactory.getLogger(EMFUtil.class);
 
     private static final Converter converter;
@@ -115,10 +117,11 @@ public class EMFUtil {
     }
 
     public static Map<String, Object> toMetadataAttributesToMap(Metadata metadata, EModelElement element) {
-        Map<String, Object> attributes = new HashMap<>();
+        // Sized for the attributes of the metadata of a resource and a few more entries, so it does not grow
+        Map<String, Object> attributes = new HashMap<>(32);
 
         // Get merged (extra | details) metadata
-        NexusMetadata nexusMetadata = getMergedModelMetadataView(element);
+        NexusMetadata nexusMetadata = getReadOnlyMetadataView(element);
         if (nexusMetadata != null) {
             attributes.put("timestamp", nexusMetadata.getTimestamp());
             nexusMetadata.getExtra().forEach(entry -> attributes.put(entry.getKey(), entry.getValue().getValue()));
@@ -126,7 +129,12 @@ public class EMFUtil {
 
         // Use provided metadata
         if (metadata != null) {
-            attributes.putAll(toEObjectAttributesToMap(metadata, false, List.of(), null, null));
+            // Same attributes as toEObjectAttributesToMap, put directly: the map and the stream it needs are costly
+            for (EAttribute attribute : metadata.eClass().getEAllAttributes()) {
+                if (attribute.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE) {
+                    attributes.put(attribute.getName(), metadata.eGet(attribute));
+                }
+            }
             for (Entry<String, MetadataValue> entry : metadata.getExtra()) {
                 attributes.put(entry.getKey(), entry.getValue().getValue());
             }
@@ -228,6 +236,28 @@ public class EMFUtil {
         }
 
         return result;
+    }
+
+    /**
+     * Returns the same metadata as {@link #getMergedModelMetadataView(EModelElement)}, for callers that only read
+     * it. When the element has no details to merge, the metadata stored in the {@link EAnnotation} is returned
+     * as is, instead of a copy, as copying it for every resource of every snapshot is costly.
+     *
+     * The result must not be modified, as it can be the stored metadata itself.
+     *
+     * @param element the element to look
+     * @return the metadata to read, or null if the element has no metadata annotation
+     */
+    public static NexusMetadata getReadOnlyMetadataView(EModelElement element) {
+        final EAnnotation eAnnotation = element.getEAnnotation(METADATA_ANNOTATION_SOURCE);
+        if (eAnnotation != null && eAnnotation.getDetails().isEmpty()) {
+            for (EObject content : eAnnotation.getContents()) {
+                if (content instanceof NexusMetadata stored) {
+                    return stored;
+                }
+            }
+        }
+        return getMergedModelMetadataView(element);
     }
 
     public static MetadataValue createMetadataValue(Instant timestamp, Object value) {
@@ -583,19 +613,64 @@ public class EMFUtil {
      * <li>From the name of the {@link EClass}</li>
      * </ol>
      *
+     * The name is kept per class, see {@link EClassCache}: like the rest of the EMF model, it is read from the thread of
+     * the gateway.
+     *
      * @param model EClass of the model
      * @return model name
      */
     public static String getModelName(EClass model) {
+        return EClassCache.of(model).getName(EMFUtil::readModelName);
+    }
+
+    private static String readModelName(EClass model) {
         EAnnotation modelAnnotation = model.getEAnnotation("model");
         if (modelAnnotation != null) {
-            return model.getEAnnotation("model").getDetails().get("name");
+            return modelAnnotation.getDetails().get("name");
         }
-        ModelMetadata metadata = (ModelMetadata) getMergedModelMetadataView(model);
-        if (metadata != null) {
-            return metadata.getOriginalName();
+        // Read the name in place: the merged view copies the whole metadata, and this
+        // method is called for every provider of every listing
+        EAnnotation metadataAnnotation = model.getEAnnotation(METADATA_ANNOTATION_SOURCE);
+        if (metadataAnnotation != null) {
+            String override = metadataAnnotation.getDetails().get(ORIGINAL_NAME_DETAIL);
+            if (override != null) {
+                return override;
+            }
+            for (EObject content : metadataAnnotation.getContents()) {
+                if (content instanceof ModelMetadata metadata) {
+                    return metadata.getOriginalName();
+                }
+            }
+            return null;
         }
         return model.getName();
+    }
+
+    /**
+     * The resources of a service: its attributes, then its operations, then its containment references, without those
+     * of EMF itself and the ones of the service base class that are not resources. The result is kept per class
+     * and is read only. Like the rest of the EMF model, it is read from the thread of the gateway.
+     *
+     * @param svcClass the class of the service
+     * @return the resources of the service
+     */
+    public static List<ETypedElement> getServiceResources(EClass svcClass) {
+        return EClassCache.of(svcClass).getResources(EMFUtil::readServiceResources);
+    }
+
+    private static List<ETypedElement> readServiceResources(EClass svcClass) {
+        return Stream.concat(
+                Stream.concat(
+                        svcClass.getEAllAttributes().stream()
+                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE),
+                        svcClass.getEAllOperations().stream()
+                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE)
+                                .filter(Predicate
+                                        .not(ProviderPackage.Literals.SERVICE___EIS_SET__ESTRUCTURALFEATURE::equals))),
+                svcClass.getEAllReferences().stream().filter(EReference::isContainment)
+                        .filter(ref -> ref != ProviderPackage.Literals.SERVICE__METADATA)
+                        .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE))
+                .collect(Collectors.toList());
     }
 
     /**

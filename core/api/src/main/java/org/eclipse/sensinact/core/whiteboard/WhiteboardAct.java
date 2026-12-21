@@ -14,6 +14,7 @@ package org.eclipse.sensinact.core.whiteboard;
 
 import java.util.Map;
 
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.osgi.util.promise.Promise;
 import org.osgi.util.promise.PromiseFactory;
 
@@ -36,4 +37,24 @@ public interface WhiteboardAct<T> extends WhiteboardHandler {
      */
     Promise<T> act(PromiseFactory promiseFactory, String modelPackageUri, String model, String provider,
             String service, String resource, Map<String, Object> arguments);
+
+    /**
+     * Whiteboard is called to act on a resource on behalf of a user. This is the
+     * method called by sensiNact: override it to know the calling user.
+     *
+     * @param promiseFactory  Promise factory
+     * @param modelPackageUri Package URI of the provider model
+     * @param model           Provider model name
+     * @param provider        Provider name
+     * @param service         Service name
+     * @param resource        Resource name
+     * @param arguments       Map of given arguments
+     * @param user            The calling user, or <code>null</code> if it is
+     *                        anonymous or unknown
+     * @return A promise, created with the promise factory
+     */
+    default Promise<T> act(PromiseFactory promiseFactory, String modelPackageUri, String model, String provider,
+            String service, String resource, Map<String, Object> arguments, SensinactUser user) {
+        return act(promiseFactory, modelPackageUri, model, provider, service, resource, arguments);
+    }
 }

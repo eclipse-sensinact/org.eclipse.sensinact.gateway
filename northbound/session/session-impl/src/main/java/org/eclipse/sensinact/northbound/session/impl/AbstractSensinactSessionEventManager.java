@@ -14,9 +14,11 @@ package org.eclipse.sensinact.northbound.session.impl;
 
 import static org.osgi.service.typedevent.TypedEventConstants.TYPED_EVENT_TOPICS;
 
+import java.util.HashSet;
 import java.util.Hashtable;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -26,6 +28,7 @@ import org.eclipse.sensinact.core.notification.ResourceActionNotification;
 import org.eclipse.sensinact.core.notification.ResourceDataNotification;
 import org.eclipse.sensinact.core.notification.ResourceMetaDataNotification;
 import org.eclipse.sensinact.core.notification.ResourceNotification;
+import org.eclipse.sensinact.core.notification.TopicUtils;
 import org.osgi.framework.BundleContext;
 import org.osgi.framework.ServiceRegistration;
 import org.osgi.service.typedevent.TypedEventHandler;
@@ -42,6 +45,8 @@ public abstract class AbstractSensinactSessionEventManager
     protected final Authorizer authorizer;
 
     private final List<String> requestedTopics;
+    /** Original filters, only set if the registration was widened by merging */
+    private volatile List<String> preciseFilters;
     private final AtomicInteger state = new AtomicInteger(0);
     private final AtomicReference<ServiceRegistration<?>> registration = new AtomicReference<ServiceRegistration<?>>();
 
@@ -59,17 +64,27 @@ public abstract class AbstractSensinactSessionEventManager
      * @param context
      */
     public void register(BundleContext context) {
-        if(!state.compareAndSet(0, 1)) {
+        if (!state.compareAndSet(0, 1)) {
             throw new IllegalStateException("This listener has already been registered");
         }
         List<String> registeredTopics = getRegisteredTopics();
-        if(registeredTopics.isEmpty()) {
+        if (registeredTopics == null || registeredTopics.isEmpty()) {
             throw new IllegalArgumentException("No topics are registered");
         }
+
+        List<String> originalTopics = registeredTopics.stream().filter(Objects::nonNull).distinct().toList();
+        // Temporary workaround for an Aries wildcard bug, see the deprecated method
+        @SuppressWarnings("deprecation")
+        List<String> filteredTopics = TopicUtils.mergeSharedWildcardPrefixes(originalTopics);
+        if (!new HashSet<>(filteredTopics).equals(new HashSet<>(originalTopics))) {
+            // Merging widened the registration: events must be re-checked in notify
+            preciseFilters = originalTopics;
+        }
+
         registration.set(
                 context.registerService(TypedEventHandler.class, this,
-                        new Hashtable<>(Map.of(TYPED_EVENT_TOPICS, registeredTopics))));
-        if(state.get() != 1) {
+                        new Hashtable<>(Map.of(TYPED_EVENT_TOPICS, filteredTopics))));
+        if (state.get() != 1) {
             destroy();
         }
     }
@@ -94,10 +109,13 @@ public abstract class AbstractSensinactSessionEventManager
 
     @Override
     public void notify(String topic, ResourceNotification event) {
+        if (!matchesRequestedFilters(topic)) {
+            return;
+        }
         if(event instanceof ResourceDataNotification rdn) {
             notifyData(topic, rdn);
         } else if (event instanceof ResourceMetaDataNotification rmn) {
-            notifyMetdata(topic, rmn);
+            notifyMetadata(topic, rmn);
         } else if (event instanceof LifecycleNotification ln) {
             notifyLifecycle(topic, ln);
         } else if (event instanceof ResourceActionNotification ran) {
@@ -107,11 +125,18 @@ public abstract class AbstractSensinactSessionEventManager
         }
     }
 
+    // Temporary workaround for an Aries wildcard bug, see the deprecated method
+    @SuppressWarnings("deprecation")
+    private boolean matchesRequestedFilters(String topic) {
+        final List<String> filters = preciseFilters;
+        return filters == null || TopicUtils.matchesAnyFilter(filters, topic);
+    }
+
     protected abstract void notifyLifecycle(String topic, LifecycleNotification ln);
 
     protected abstract void notifyData(String topic, ResourceDataNotification notification);
 
-    protected abstract void notifyMetdata(String topic, ResourceMetaDataNotification notification);
+    protected abstract void notifyMetadata(String topic, ResourceMetaDataNotification notification);
 
     protected abstract void notifyAction(String topic, ResourceActionNotification notification);
 }

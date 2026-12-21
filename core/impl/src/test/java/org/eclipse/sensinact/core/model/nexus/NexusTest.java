@@ -18,10 +18,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -36,6 +40,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -47,6 +52,7 @@ import org.eclipse.emf.ecore.EClassifier;
 import org.eclipse.emf.ecore.EPackage;
 import org.eclipse.emf.ecore.EReference;
 import org.eclipse.emf.ecore.EStructuralFeature;
+import org.eclipse.emf.ecore.EcoreFactory;
 import org.eclipse.emf.ecore.EcorePackage;
 import org.eclipse.emf.ecore.resource.ContentHandler;
 import org.eclipse.emf.ecore.resource.Resource;
@@ -62,6 +68,7 @@ import org.eclipse.sensinact.core.notification.impl.NotificationAccumulator;
 import org.eclipse.sensinact.model.core.provider.Admin;
 import org.eclipse.sensinact.model.core.provider.DynamicProvider;
 import org.eclipse.sensinact.model.core.provider.Provider;
+import org.eclipse.sensinact.model.core.provider.ProviderFactory;
 import org.eclipse.sensinact.model.core.provider.ProviderPackage;
 import org.eclipse.sensinact.model.core.provider.Service;
 import org.junit.jupiter.api.AfterEach;
@@ -71,6 +78,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -808,9 +816,9 @@ public class NexusTest {
             Provider p2 = nexus.createProviderInstance("TestModel", "testproviderNew", now);
             Provider p3 = nexus.createProviderInstance("something_else", "something_else", now);
 
-            nexus.handleDataUpdate(p, service.getName(), service, model2, resource, "test", now);
-            nexus.handleDataUpdate(p2, service2.getName(), service2, model2, resource2, "test2", now);
-            nexus.handleDataUpdate(p3, service3.getName(), service3, model2, resource3, "test2", now);
+            nexus.handleDataUpdate(p, service.getName(), service, null, resource, "test", now);
+            nexus.handleDataUpdate(p2, service2.getName(), service2, null, resource2, "test2", now);
+            nexus.handleDataUpdate(p3, service3.getName(), service3, null, resource3, "test2", now);
 
             nexus.linkProviders("testprovider", "testproviderNew", Instant.now());
 
@@ -825,6 +833,200 @@ public class NexusTest {
 
             nexus.unlinkProviders("testprovider", "testproviderNew", Instant.now());
             assertEquals(1, provider.getLinkedProviders().size());
+        }
+
+        @Test
+        void deleteChildWithTwoParents() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            nexus.createModel("TestModel", now);
+            Provider parent1 = nexus.createProviderInstance("TestModel", "parent1", now);
+            Provider parent2 = nexus.createProviderInstance("TestModel", "parent2", now);
+            nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent1", "child", now);
+            nexus.linkProviders("parent2", "child", now);
+
+            nexus.deleteProvider(EMFUtil.constructPackageUri("TestModel"), "TestModel", "child");
+
+            assertNull(nexus.getProvider("child"));
+            assertEquals(List.of(), parent1.getLinkedProviders());
+            assertEquals(List.of(), parent2.getLinkedProviders());
+            for (String parent : List.of("parent1", "parent2")) {
+                Mockito.verify(accumulator).unlink(eq(EMFUtil.constructPackageUri("TestModel")), eq("TestModel"),
+                        eq(parent), eq(List.of()), eq("child"), any());
+            }
+        }
+
+        @Test
+        void deleteParentWithLinkedChild() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+            String packageUri = EMFUtil.constructPackageUri("TestModel");
+
+            nexus.createModel("TestModel", now);
+            nexus.createProviderInstance("TestModel", "parent", now);
+            nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent", "child", now);
+
+            nexus.deleteProvider(packageUri, "TestModel", "parent");
+            assertNull(nexus.getProvider("parent"));
+            assertNotNull(nexus.getProvider("child"));
+
+            // Fails if the child still refers to its deleted parent
+            nexus.deleteProvider(packageUri, "TestModel", "child");
+            assertNull(nexus.getProvider("child"));
+        }
+
+        @Test
+        void saveDynamicProviderKeepsStoredLinks() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            nexus.createModel("TestModel", now);
+            Provider child = nexus.createProviderInstance("TestModel", "child", now);
+            Provider ignored = nexus.createProviderInstance("TestModel", "ignored", now);
+            Provider parent = ProviderFactory.eINSTANCE.createProvider();
+            parent.setId("parent");
+            nexus.save(parent);
+            nexus.linkProviders("parent", "child", now);
+            nexus.linkProviders("parent", "parent", now);
+
+            // As for any other save, the incoming links are ignored
+            DynamicProvider dynamicParent = ProviderFactory.eINSTANCE.createDynamicProvider();
+            dynamicParent.setId("parent");
+            dynamicParent.getLinkedProviders().add(ignored);
+            nexus.save(dynamicParent);
+
+            Provider saved = nexus.getProvider("parent");
+            assertTrue(saved instanceof DynamicProvider);
+            assertEquals(List.of(child, saved), saved.getLinkedProviders());
+            assertEquals("DynamicProvider", saved.getAdmin().getModel());
+            assertEquals(ProviderPackage.eNS_URI, saved.getAdmin().getModelPackageUri());
+
+            nexus.deleteProvider(EMFUtil.constructPackageUri("TestModel"), "TestModel", "child");
+            assertEquals(List.of(saved), saved.getLinkedProviders());
+        }
+
+        @Test
+        void refusedDynamicProviderKeepsStoredProvider() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            EClass model = nexus.createModel("TestModel", now);
+            nexus.createService(model, "testservice", "testservice", now);
+            Provider parent = nexus.createProviderInstance("TestModel", "parent", now);
+            nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent", "child", now);
+
+            // This model does not have the service of the stored provider
+            DynamicProvider dynamicParent = ProviderFactory.eINSTANCE.createDynamicProvider();
+            dynamicParent.setId("parent");
+            assertThrows(IllegalArgumentException.class, () -> nexus.save(dynamicParent));
+
+            assertSame(parent, nexus.getProvider("parent"));
+            assertNotNull(parent.getAdmin());
+            nexus.deleteProvider(EMFUtil.constructPackageUri("TestModel"), "TestModel", "child");
+            assertEquals(List.of(), parent.getLinkedProviders());
+        }
+
+        @Test
+        void failedMergeKeepsStoredProvider() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            EPackage customPackage = EcoreFactory.eINSTANCE.createEPackage();
+            customPackage.setName("custom");
+            customPackage.setNsURI("https://example.org/custom");
+            EClass customAdmin = EcoreFactory.eINSTANCE.createEClass();
+            customAdmin.setName("CustomAdmin");
+            customAdmin.getESuperTypes().add(ProviderPackage.Literals.ADMIN);
+            customPackage.getEClassifiers().add(customAdmin);
+
+            nexus.createModel("TestModel", now);
+            Provider parent = nexus.createProviderInstance("TestModel", "parent", now);
+            Provider child = ProviderFactory.eINSTANCE.createProvider();
+            child.setId("child");
+            child.setAdmin((Admin) EcoreUtil.create(customAdmin));
+            nexus.save(child);
+            nexus.linkProviders("parent", "child", now);
+            Provider stored = nexus.getProvider("child");
+
+            // The default admin service cannot replace the custom one
+            DynamicProvider dynamicChild = ProviderFactory.eINSTANCE.createDynamicProvider();
+            dynamicChild.setId("child");
+            dynamicChild.setAdmin(ProviderFactory.eINSTANCE.createAdmin());
+            assertThrowsExactly(RuntimeException.class, () -> nexus.save(dynamicChild));
+
+            assertSame(stored, nexus.getProvider("child"));
+            assertEquals(List.of(stored), parent.getLinkedProviders());
+        }
+
+        @Test
+        void saveDynamicProviderUpdatesItsParents() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            nexus.createModel("TestModel", now);
+            Provider parent = nexus.createProviderInstance("TestModel", "parent", now);
+            Provider child = ProviderFactory.eINSTANCE.createProvider();
+            child.setId("child");
+            nexus.save(child);
+            nexus.linkProviders("parent", "child", now);
+
+            DynamicProvider dynamicChild = ProviderFactory.eINSTANCE.createDynamicProvider();
+            dynamicChild.setId("child");
+            nexus.save(dynamicChild);
+            assertEquals(List.of(nexus.getProvider("child")), parent.getLinkedProviders());
+
+            nexus.deleteProvider(ProviderPackage.eNS_URI, "DynamicProvider", "child");
+            assertEquals(List.of(), parent.getLinkedProviders());
+        }
+
+        @Test
+        void deleteChildLinkedInTheFuture() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+            String packageUri = EMFUtil.constructPackageUri("TestModel");
+
+            nexus.createModel("TestModel", now);
+            Provider parent = nexus.createProviderInstance("TestModel", "parent", now);
+            nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent", "child", now.plusSeconds(3600));
+
+            nexus.deleteProvider(packageUri, "TestModel", "child");
+            assertEquals(List.of(), parent.getLinkedProviders());
+
+            // The parent must accept the new child without waiting for the future timestamp
+            Provider newChild = nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent", "child", Instant.now());
+            assertEquals(List.of(newChild), parent.getLinkedProviders());
+        }
+
+        @Test
+        void deleteParentAfterChildLinkedInTheFuture() {
+
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+            String packageUri = EMFUtil.constructPackageUri("TestModel");
+
+            nexus.createModel("TestModel", now);
+            nexus.createProviderInstance("TestModel", "parent", now);
+            nexus.createProviderInstance("TestModel", "child", now);
+            nexus.linkProviders("parent", "child", now.plusSeconds(3600));
+
+            nexus.deleteProvider(packageUri, "TestModel", "child");
+            nexus.deleteProvider(packageUri, "TestModel", "parent");
+
+            assertNull(nexus.getProvider("parent"));
+            Mockito.verify(accumulator).removeProvider(packageUri, "TestModel", "parent");
         }
     }
 
@@ -1304,6 +1506,54 @@ public class NexusTest {
             assertEquals(2, updatedList.size());
             assertTrue(updatedList.contains("x"));
             assertTrue(updatedList.contains("y"));
+        }
+
+
+        @Test
+        void testResourceValueIsSnapshotted() {
+            ModelNexus nexus = new ModelNexus(resourceSet, ProviderPackage.eINSTANCE, () -> accumulator);
+            Instant now = Instant.now();
+
+            EClass model = nexus.createModel(TEST_PKG, TEST_MODEL, now);
+            EReference service = nexus.createService(model, "testservice", "testservice", now);
+
+            // Create a collection resource
+            EAttribute resource = nexus.createResource(service.getEReferenceType(), "testList", String.class, now,
+                    null, Map.of(), false, 0, false, 0, -1);
+
+            Provider p = nexus.createProviderInstance(TEST_PKG, TEST_MODEL, TESTPROVIDER, now);
+
+            // Initial update with a list
+            List<String> initialData = List.of("a", "b", "c");
+            nexus.handleDataUpdate(p, service.getName(), service, service.getEReferenceType(), resource, initialData, now);
+
+            ArgumentCaptor<List<String>> oldCaptor = ArgumentCaptor.captor();
+            ArgumentCaptor<List<String>> newCaptor = ArgumentCaptor.captor();
+            ArgumentCaptor<Map<String, Object>> newMetadataCaptor = ArgumentCaptor.captor();
+
+            Mockito.verify(accumulator).resourceValueUpdate(eq(TEST_PKG), eq(TEST_MODEL), eq(TESTPROVIDER),
+                    eq("testservice"), eq("testList"), any(), oldCaptor.capture(), newCaptor.capture(),
+                    newMetadataCaptor.capture(), eq(now));
+
+            assertEquals(List.of(), oldCaptor.getValue());
+            assertEquals(initialData, newCaptor.getValue());
+            assertNotSame(initialData, newCaptor.getValue());
+
+            assertEquals(Map.of("timestamp", now), newMetadataCaptor.getValue());
+
+            List<String> updatedValue = List.of("a", "b", "c");
+            nexus.handleDataUpdate(p, service.getName(), service, service.getEReferenceType(), resource, updatedValue, now.plusMillis(10));
+
+            Mockito.verify(accumulator).resourceValueUpdate(eq(TEST_PKG), eq(TEST_MODEL), eq(TESTPROVIDER),
+                    eq("testservice"), eq("testList"), any(), oldCaptor.capture(), newCaptor.capture(),
+                    newMetadataCaptor.capture(), eq(now.plusMillis(10)));
+
+            assertEquals(initialData, oldCaptor.getValue());
+            assertNotSame(initialData, oldCaptor.getValue());
+            assertEquals(updatedValue, newCaptor.getValue());
+            assertNotSame(updatedValue, newCaptor.getValue());
+
+            assertEquals(Map.of("timestamp", now.plusMillis(10)), newMetadataCaptor.getValue());
         }
     }
 }

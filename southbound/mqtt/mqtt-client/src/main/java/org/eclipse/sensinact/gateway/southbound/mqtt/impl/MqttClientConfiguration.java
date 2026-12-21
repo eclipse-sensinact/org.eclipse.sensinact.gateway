@@ -55,9 +55,14 @@ public @interface MqttClientConfiguration {
     String client_id();
 
     /**
-     * Delay before trying to reconnect (in milliseconds)
+     * Minimum delay before trying to reconnect (in milliseconds)
      */
     int client_reconnect_delay() default 500;
+
+    /**
+     * Maximum delay before trying to reconnect (in milliseconds)
+     */
+    int client_reconnect_max_delay() default 256_000;
 
     /**
      * MQTT connection timeout

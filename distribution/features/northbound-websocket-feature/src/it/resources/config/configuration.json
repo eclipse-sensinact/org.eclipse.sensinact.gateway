@@ -22,5 +22,8 @@
   },
   "sensinact.northbound.rest": {
     "allow.anonymous": true
+  },
+  "sensinact.northbound.websocket": {
+    "allow.anonymous": true
   }
 }

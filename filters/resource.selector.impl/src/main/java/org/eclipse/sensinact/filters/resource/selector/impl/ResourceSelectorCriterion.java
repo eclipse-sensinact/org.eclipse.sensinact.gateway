@@ -12,20 +12,26 @@
 **********************************************************************/
 package org.eclipse.sensinact.filters.resource.selector.impl;
 
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.eclipse.sensinact.core.notification.ResourceDataNotification;
+import org.eclipse.sensinact.core.notification.TopicUtils;
 import org.eclipse.sensinact.core.snapshot.ICriterion;
 import org.eclipse.sensinact.core.snapshot.ProviderSnapshot;
 import org.eclipse.sensinact.core.snapshot.ResourceSnapshot;
 import org.eclipse.sensinact.core.snapshot.ResourceValueFilter;
 import org.eclipse.sensinact.core.snapshot.ServiceSnapshot;
+import org.eclipse.sensinact.filters.location.api.LocationMatchFactory;
 import org.eclipse.sensinact.filters.resource.selector.api.ResourceSelector;
 import org.eclipse.sensinact.filters.resource.selector.api.Selection;
 import org.eclipse.sensinact.gateway.geojson.GeoJsonObject;
@@ -38,25 +44,36 @@ public class ResourceSelectorCriterion implements ICriterion {
 
     static final Predicate<?> ALWAYS = x -> Boolean.TRUE;
     static final Predicate<?> NEVER = x -> Boolean.FALSE;
+    static final BiPredicate<?,?> BI_ALWAYS = (x,y) -> Boolean.TRUE;
 
     private final ResourceSelector rs;
 
-    private final boolean allowSingleLevelWildcards;
+    private final Supplier<LocationMatchFactory> getCurrentMatchFactory;
 
     private final List<ProviderSelectionCriterion> providerSelections;
 
     private final List<ResourceSelectionCriterion> additionalResources;
 
     private final Predicate<ProviderSnapshot> providerFilter;
-    private final BiPredicate<ProviderSnapshot, GeoJsonObject> locationFilter;
     private final Predicate<ServiceSnapshot> serviceFilter;
     private final Predicate<ResourceSnapshot> resourceFilter;
 
     private final ResourceValueFilter valueFilter;
 
-    public ResourceSelectorCriterion(ResourceSelector rs, boolean allowSingleLevelWildcards) {
+    private final ReadWriteLock rwLock = new ReentrantReadWriteLock();
+
+    /**
+     * Guarded by {@link #rwLock}
+     */
+    private LocationMatchFactory locationMatchFactory;
+    /**
+     * Guarded by {@link #rwLock}
+     */
+    private BiPredicate<ProviderSnapshot, GeoJsonObject> locationFilter;
+
+    public ResourceSelectorCriterion(ResourceSelector rs, Supplier<LocationMatchFactory> lmfSupplier) {
         this.rs = rs;
-        this.allowSingleLevelWildcards = allowSingleLevelWildcards;
+        this.getCurrentMatchFactory = lmfSupplier;
 
         this.providerSelections = rs.providers().stream().map(ProviderSelectionCriterion::new).toList();
         this.additionalResources = rs.resources().stream().map(ResourceSelectionCriterion::new).toList();
@@ -64,11 +81,6 @@ public class ResourceSelectorCriterion implements ICriterion {
         this.providerFilter = providerSelections.stream()
                 .map(ProviderSelectionCriterion::providerFilter)
                 .reduce(ResourceSelectorCriterion::combineFilters)
-                .orElse(null);
-
-        this.locationFilter = providerSelections.stream()
-                .map(ProviderSelectionCriterion::locationFilter)
-                .reduce(BiPredicate::or)
                 .orElse(null);
 
         Stream<Predicate<ServiceSnapshot>> services = Stream.concat(
@@ -101,6 +113,10 @@ public class ResourceSelectorCriterion implements ICriterion {
         return a == ALWAYS ? a : b == ALWAYS ? b : a.or(b);
     }
 
+    static <T,U> BiPredicate<T,U> combineFilters(BiPredicate<T,U> a, BiPredicate<T,U> b) {
+        return a == BI_ALWAYS ? a : b == BI_ALWAYS ? b : a.or(b);
+    }
+
     @SuppressWarnings("unchecked")
     static <T> Predicate<T> always() {
         return (Predicate<T>) ALWAYS;
@@ -111,9 +127,66 @@ public class ResourceSelectorCriterion implements ICriterion {
         return (Predicate<T>) NEVER;
     }
 
+    @SuppressWarnings("unchecked")
+    static <T,U> BiPredicate<T, U> biAlways() {
+        return (BiPredicate<T, U>) BI_ALWAYS;
+    }
+
     @Override
     public BiPredicate<ProviderSnapshot, GeoJsonObject> getLocationFilter() {
-        return locationFilter;
+        // No need to lock if no location filtering applies
+        if(providerSelections.stream()
+                .noneMatch(ProviderSelectionCriterion::hasLocationRestriction)) {
+            return null;
+        }
+        // Check for cached filter
+        Lock read = rwLock.readLock();
+        read.lock();
+        LocationMatchFactory lmf;
+        BiPredicate<ProviderSnapshot, GeoJsonObject> filter = null;
+        try {
+            lmf = getCurrentMatchFactory.get();
+            if(locationMatchFactory == lmf) {
+                filter = locationFilter;
+            }
+        } finally {
+            read.unlock();
+        }
+        // If we find it return it
+        if(filter != null) {
+            return filter == BI_ALWAYS ? null : filter;
+        }
+
+        // Now make it outside the lock
+        filter = providerSelections.stream()
+                .map(psc -> psc.locationFilter(lmf))
+                .reduce(ResourceSelectorCriterion::combineFilters)
+                .orElse(biAlways());
+        // Check the race and set the cache
+        Lock write = rwLock.writeLock();
+        try {
+            write.lock();
+            // Check again as someone may have beaten us to it
+            LocationMatchFactory lmf2 = getCurrentMatchFactory.get();
+            if(lmf != lmf2) {
+                // Uh oh, it changed underneath us
+                filter = null;
+            } else if (locationMatchFactory == lmf) {
+                // Someone else won, use theirs
+                filter = locationFilter;
+            } else {
+                // We won, set the cache
+                locationMatchFactory = lmf;
+                locationFilter = filter;
+            }
+        } finally {
+            write.unlock();
+        }
+        if(filter == null) {
+            // Try again
+            return getLocationFilter();
+        }
+        return filter == BI_ALWAYS ? null : filter;
     }
 
     @Override
@@ -148,63 +221,46 @@ public class ResourceSelectorCriterion implements ICriterion {
 
     @Override
     public List<String> dataTopics() {
-        Set<String> found = new HashSet<String>();
+        // Keeps insertion order so that the result is stable
+        Set<String> found = new LinkedHashSet<>();
+        if(providerSelections.isEmpty()) {
+            // Resource selections without a provider selection apply to every provider
+            addResourceTopics(found, "+", "+", additionalResources);
+        }
         for(ProviderSelectionCriterion ps : providerSelections) {
-            Set<String> locallyFound = new HashSet<String>();
-            String exactModel = ps.exactModel();
-            String exactProvider = ps.exactProvider();
-            if(exactModel == null) {
-                if(allowSingleLevelWildcards) {
-                    exactModel = "+";
-                } else {
-                    // Once we have a root glob there's no need to calculate further
-                    found.add("*");
-                    break;
-                }
-            }
-            if(exactProvider == null) {
-                if(allowSingleLevelWildcards) {
-                    exactProvider = "+";
-                } else {
-                    // Once we have a trailing glob there's no need to continue with resources
-                    found.add(String.format("%s/*", exactModel));
-                    continue;
-                }
-            }
-
-            for(ResourceSelectionCriterion rsc : Stream.concat(ps.getResources().stream(), additionalResources.stream()).toList()) {
-                String exactService = rsc.exactService();
-                String exactResource = rsc.exactResource();
-                if(exactService == null) {
-                    if(allowSingleLevelWildcards) {
-                        exactService = "+";
-                    } else {
-                        // Once we have a trailing glob there's no need to calculate further for this provider
-                        locallyFound.clear();
-                        locallyFound.add(String.format("%s/%s/*", exactModel, exactProvider));
-                        break;
-                    }
-                }
-                if(exactResource == null) {
-                    if(allowSingleLevelWildcards) {
-                        exactResource = "+";
-                    } else {
-                        exactResource = "*";
-                    }
-                }
-                locallyFound.add(String.format("%s/%s/%s/%s", exactModel, exactProvider, exactService, exactResource));
-            }
-            found.addAll(locallyFound);
-            locallyFound.clear();
+            CharSequence model = topicPart(ps.exactModel());
+            CharSequence provider = topicPart(ps.exactProvider());
+            addResourceTopics(found, model, provider,
+                    Stream.concat(ps.getResources().stream(), additionalResources.stream()).toList());
         }
 
-        if(found.contains("*")) {
-            return List.of("DATA/*");
-        } else if(found.contains("+/+/+/+")) {
-            return List.of("DATA/+/+/+/+");
-        } else {
-            return found.stream().map("DATA/"::concat).toList();
+        if(found.contains(ALL_RESOURCES)) {
+            // One unconstrained selection covers everything else
+            return List.of("DATA/" + ALL_RESOURCES);
         }
+        return found.stream().map("DATA/"::concat).toList();
+    }
+
+    private static final String ALL_RESOURCES = "+/+/+/+";
+
+    private static void addResourceTopics(Set<String> found, CharSequence model, CharSequence provider,
+            List<ResourceSelectionCriterion> resources) {
+        if(resources.isEmpty()) {
+            // Without resource selections the provider is still selected as a whole
+            found.add(String.format("%s/%s/+/+", model, provider));
+            return;
+        }
+        for(ResourceSelectionCriterion rsc : resources) {
+            found.add(String.format("%s/%s/%s/%s", model, provider,
+                    topicPart(rsc.exactService()), topicPart(rsc.exactResource())));
+        }
+    }
+
+    /**
+     * @return the escaped topic segment, or a single level wildcard if the name is not exact
+     */
+    private static CharSequence topicPart(String exactName) {
+        return exactName == null ? "+" : TopicUtils.escapeTopicPart(exactName, false);
     }
 
     @Override

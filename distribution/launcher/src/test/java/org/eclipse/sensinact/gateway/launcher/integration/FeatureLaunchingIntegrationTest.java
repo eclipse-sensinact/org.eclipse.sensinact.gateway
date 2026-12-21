@@ -13,19 +13,11 @@
 package org.eclipse.sensinact.gateway.launcher.integration;
 
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.fail;
 
-import java.net.ConnectException;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.file.Files;
 import java.nio.file.Paths;
-import java.time.Duration;
 
 import org.eclipse.sensinact.gateway.feature.utilities.test.ServerProcessHandler;
 import org.junit.jupiter.api.AfterAll;
@@ -49,25 +41,9 @@ class FeatureLaunchingIntegrationTest {
 
     @Test
     void testHttp() throws Exception {
-        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:8081")).GET().build();
 
-        // Try a few times to check an Http endpoint is there
-        for (int i = 0; i < 10; i++) {
-            if (!server.isAlive()) {
-                fail("Server process lost");
-            }
-
-            try {
-                HttpResponse<String> response = client.send(request, BodyHandlers.ofString());
-                assertEquals(404, response.statusCode());
-                return;
-            } catch (ConnectException | HttpConnectTimeoutException timeout) {
-                // Just try again in a little while
-                Thread.sleep(1000);
-            }
-        }
-        fail("Did not contact the server");
+        // No servlet is registered
+        server.awaitResponse(request, response -> 404 == response.statusCode());
     }
 }

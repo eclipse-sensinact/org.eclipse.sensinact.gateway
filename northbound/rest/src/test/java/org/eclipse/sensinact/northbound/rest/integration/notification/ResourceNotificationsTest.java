@@ -95,9 +95,10 @@ public class ResourceNotificationsTest {
             @InjectConfiguration(withConfig = @WithConfiguration(pid = "sensinact.northbound.rest", location = "?", properties = {
                     @Property(key = "allow.anonymous", value = "true"),
                     @Property(key = "buzz", value = "fizzbuzz") })) Configuration cm,
-            @InjectService(filter = "(buzz=fizzbuzz)", cardinality = 0) ServiceAware<Application> a)
+            @InjectService(filter = "(buzz=fizzbuzz)", cardinality = 0) ServiceAware<Application> a,
+            @InjectService JakartarsServiceRuntime runtime)
             throws InterruptedException {
-        a.waitForService(5000);
+        utils.awaitDeployed(runtime, a);
         for (int i = 0; i < 10; i++) {
             try {
                 if (utils.queryStatus("/").statusCode() == 200)
@@ -275,6 +276,68 @@ public class ResourceNotificationsTest {
 
             // We shouldn't have any lifecycle event here
             assertNull(lifeCycleEvents.poll());
+        } finally {
+            sseSource.close();
+        }
+    }
+
+    /**
+     * Only events of the watched resource are received, not those of its siblings
+     */
+    @Test
+    void resourceNotificationIgnoresOtherResources() throws Exception {
+
+        final String service = "filtered";
+        final String watched = "watched-resource";
+        final String other = "other-resource";
+
+        final Client client = clientBuilder.connectTimeout(3, TimeUnit.SECONDS)
+                .register(MediaTypeAgnosticJsonProvider.class).build();
+
+        final SseEventSource sseSource = sseClient
+                .newSource(client.target("http://localhost:8185/sensinact/").path("providers").path(PROVIDER)
+                        .path("services").path(service).path("resources").path(watched).path("SUBSCRIBE"));
+
+        final BlockingArrayQueue<ResourceLifecycleNotificationDTO> lifeCycleEvents = new BlockingArrayQueue<>();
+        final BlockingArrayQueue<ResourceDataNotificationDTO> dataEvents = new BlockingArrayQueue<>();
+        sseSource.register(ise -> {
+            String name = ise.getName();
+            if (name == null) {
+                return;
+            }
+            switch (name) {
+                case "lifecycle":
+                    lifeCycleEvents.add(ise.readData(ResourceLifecycleNotificationDTO.class));
+                    break;
+                case "data":
+                    dataEvents.add(ise.readData(ResourceDataNotificationDTO.class));
+                    break;
+                default:
+                    break;
+            }
+        }, Throwable::printStackTrace);
+        sseSource.open();
+
+        try {
+            // A sibling resource in the same service is created first
+            push.pushUpdate(utils.makeDto(PROVIDER, service, other, 1, Integer.class));
+            // Then the watched one
+            push.pushUpdate(utils.makeDto(PROVIDER, service, watched, 2, Integer.class));
+
+            final ResourceLifecycleNotificationDTO lifeCycleNotif = lifeCycleEvents.poll(3, TimeUnit.SECONDS);
+            assertNotNull(lifeCycleNotif);
+            assertEquals(PROVIDER, lifeCycleNotif.provider);
+            assertEquals(service, lifeCycleNotif.service);
+            assertEquals(watched, lifeCycleNotif.resource);
+
+            final ResourceDataNotificationDTO dataNotif = dataEvents.poll(3, TimeUnit.SECONDS);
+            assertNotNull(dataNotif);
+            assertEquals(watched, dataNotif.resource);
+            assertEquals(2, dataNotif.newValue);
+
+            // Nothing else must have been received, in particular nothing for the sibling
+            assertNull(lifeCycleEvents.poll(500, TimeUnit.MILLISECONDS), "Unexpected lifecycle event");
+            assertNull(dataEvents.poll(500, TimeUnit.MILLISECONDS), "Unexpected data event");
         } finally {
             sseSource.close();
         }

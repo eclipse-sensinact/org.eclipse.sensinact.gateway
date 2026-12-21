@@ -18,7 +18,6 @@ import static org.eclipse.sensinact.northbound.query.dto.query.QueryLinkDTO.Link
 import static org.eclipse.sensinact.northbound.query.dto.query.QueryLinkDTO.LinkAction.REMOVE;
 import static org.eclipse.sensinact.northbound.query.dto.query.QuerySnapshotDTO.SnapshotLinkOption.FULL;
 
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,14 +26,13 @@ import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.Predicate;
 
+import org.eclipse.sensinact.core.authorization.NotPermittedException;
 import org.eclipse.sensinact.core.notification.ClientDataListener;
 import org.eclipse.sensinact.core.notification.ClientLifecycleListener;
-import org.eclipse.sensinact.core.notification.ResourceNotification;
+import org.eclipse.sensinact.core.notification.TopicUtils;
 import org.eclipse.sensinact.core.snapshot.ICriterion;
 import org.eclipse.sensinact.core.snapshot.ProviderSnapshot;
-import org.eclipse.sensinact.core.twin.SensinactDigitalTwin.SnapshotOption;
 import org.eclipse.sensinact.filters.resource.selector.api.ResourceSelector;
 import org.eclipse.sensinact.northbound.query.api.AbstractQueryDTO;
 import org.eclipse.sensinact.northbound.query.api.AbstractResultDTO;
@@ -436,20 +434,36 @@ public class RestNorthbound implements IRestNorthbound {
     public AbstractResultDTO resourceAct(final String providerId, final String serviceName, final String rcName,
             final WrappedAccessMethodCallParametersDTO parameters) {
 
-        final ResourceShortDescription rcDesc = getSession().describeResourceShort(providerId, serviceName, rcName);
+        final SensinactPath path = new SensinactPath(providerId, serviceName, rcName);
+        final ResourceShortDescription rcDesc;
+        try {
+            rcDesc = getSession().describeResourceShort(providerId, serviceName, rcName);
+        } catch (Throwable t) {
+            // Thrown before the query handler: answer the same error it gives for the other operations (403 when
+            // the action may not be described, 500 for an expired session or a failing authorization engine)
+            if (t instanceof NotPermittedException) {
+                // A routine refusal: no stack trace, so that probing hidden actions cannot flood the log
+                logger.debug("Action {} refused: {}", path.toUri(), t.getMessage());
+            } else {
+                logger.error("Error describing the action {}: {}", path.toUri(), t.getMessage(), t);
+            }
+            final ErrorResultDTO error = new ErrorResultDTO(t);
+            error.uri = path.toUri();
+            return error;
+        }
         if (rcDesc == null) {
             // Unknown resource
             final ErrorResultDTO error = new ErrorResultDTO();
             error.statusCode = 404;
             error.error = "Resource not found";
-            error.uri = String.join("/", providerId, serviceName, rcName);
+            error.uri = path.toUri();
             return error;
         }
 
         final List<Entry<String, Class<?>>> actMethodArgumentsTypes = rcDesc.actMethodArgumentsTypes;
 
         final QueryActDTO query = new QueryActDTO();
-        query.uri = new SensinactPath(providerId, serviceName, rcName);
+        query.uri = path;
         query.parameters = extractActParams(actMethodArgumentsTypes, parameters.parameters);
         return handleQuery(query);
     }
@@ -458,10 +472,6 @@ public class RestNorthbound implements IRestNorthbound {
     public void watchResource(String providerId, String serviceName, String rcName, SseEventSink eventSink) {
         // Create a new session, specific to this SSE connection
         final SensiNactSession sseSession = prepareSSESession(eventSink);
-
-        // TODO replace this with a single-level wildcard when typed events permits it
-        Predicate<ResourceNotification> filter = e -> providerId.equals(e.provider()) &&
-                serviceName.equals(e.service()) && rcName.equals(e.resource());
 
         final ClientDataListener cdl = (t, e) -> {
             try {
@@ -472,10 +482,8 @@ public class RestNorthbound implements IRestNorthbound {
                     return;
                 }
 
-                if (filter.test(e)) {
-                    eventSink.send(sse.newEventBuilder().name("data").mediaType(MediaType.APPLICATION_JSON_TYPE)
-                            .data(new ResourceDataNotificationDTO(e)).build());
-                }
+                eventSink.send(sse.newEventBuilder().name("data").mediaType(MediaType.APPLICATION_JSON_TYPE)
+                        .data(new ResourceDataNotificationDTO(e)).build());
             } catch (Exception ex) {
                 logger.error("Error sending resource data notification SSE event. Closing connection and session.", ex);
                 sseSession.expire();
@@ -491,10 +499,8 @@ public class RestNorthbound implements IRestNorthbound {
                     sseSession.expire();
                     return;
                 }
-                if (filter.test(e)) {
-                    eventSink.send(sse.newEventBuilder().name("lifecycle").mediaType(MediaType.APPLICATION_JSON_TYPE)
-                            .data(new ResourceLifecycleNotificationDTO(e)).build());
-                }
+                eventSink.send(sse.newEventBuilder().name("lifecycle").mediaType(MediaType.APPLICATION_JSON_TYPE)
+                        .data(new ResourceLifecycleNotificationDTO(e)).build());
             } catch (Exception ex) {
                 logger.error("Error sending resource data notification SSE event. Closing connection and session.", ex);
                 sseSession.expire();
@@ -502,18 +508,11 @@ public class RestNorthbound implements IRestNorthbound {
             }
         };
 
-        ProviderSnapshot provider = null;
-        try {
-            provider = sseSession.providerSnapshot(providerId, EnumSet.noneOf(SnapshotOption.class));
-        } catch (Exception e)  {
-            // Just swallow it
-        }
-        String topic = provider == null ? "*" : String.format("%s/%s/%s/%s", provider.getModelName(),
-                providerId, serviceName, rcName);
-        // Register the listener
-        // TODO use single level wildcard final String topic = String.join("/",
-        // providerId, serviceName, rcName);
-        sseSession.addListener(List.of(topic), cdl, null, cll, null);
+        // Single-level wildcard on the model, so that the provider does not need to exist yet
+        final String topic = String.join("/", "+", TopicUtils.escapeTopicPart(providerId, false),
+                TopicUtils.escapeTopicPart(serviceName, false), TopicUtils.escapeTopicPart(rcName, false));
+        // Already escaped
+        sseSession.addListener(List.of(topic), false, cdl, null, cll, null);
     }
 
     @Override

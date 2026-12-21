@@ -12,7 +12,7 @@
 **********************************************************************/
 package org.eclipse.sensinact.gateway.feature.integration.northboundrest;
 
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.IOException;
@@ -70,59 +70,48 @@ class NorthboundWebsocketIntegrationTest {
 
         final ObjectMapper mapper = new ObjectMapper();
 
-        for (int i = 0; i < 5; i++) {
-            WebSocketClient ws = new WebSocketClient();
-            ws.start();
-            try {
-                final WSHandler handler = new WSHandler();
-                final CountDownLatch barrier = new CountDownLatch(1);
+        server.await(() -> {
+            final WSHandler handler = new WSHandler();
+            final CountDownLatch barrier = new CountDownLatch(1);
 
-                final QueryListDTO query = new QueryListDTO();
-                query.uri = new SensinactPath();
-                query.requestId = String.valueOf(new Random().nextInt());
-                handler.onConnect = s -> {
-                    try {
-                        s.getRemote().sendString(mapper.writeValueAsString(query));
-                    } catch (IOException e1) {
-                        fail(e1);
-                    }
-                };
+            final QueryListDTO query = new QueryListDTO();
+            query.uri = new SensinactPath();
+            query.requestId = String.valueOf(new Random().nextInt());
+            handler.onConnect = s -> {
+                try {
+                    s.getRemote().sendString(mapper.writeValueAsString(query));
+                } catch (IOException e1) {
+                    fail(e1);
+                }
+            };
 
-                final AtomicReference<Throwable> error = new AtomicReference<>();
-                handler.onError = (s, t) -> {
-                    error.set(t);
+            final AtomicReference<Throwable> error = new AtomicReference<>();
+            handler.onError = (s, t) -> {
+                error.set(t);
+                barrier.countDown();
+            };
+            handler.onClose = (s, c) -> barrier.countDown();
+
+            final AtomicReference<AbstractResultDTO> resultHolder = new AtomicReference<>();
+            handler.onMessage = (s, m) -> {
+                try {
+                    resultHolder.set(mapper.readValue(m, AbstractResultDTO.class));
                     barrier.countDown();
-                };
-                handler.onClose = (s, c) -> barrier.countDown();
-
-                final AtomicReference<AbstractResultDTO> resultHolder = new AtomicReference<>();
-                handler.onMessage = (s, m) -> {
-                    try {
-                        resultHolder.set(mapper.readValue(m, AbstractResultDTO.class));
-                        barrier.countDown();
-                    } catch (JacksonException e) {
-                        fail("Error parsing WS response", e);
-                    }
-                };
-
-                try (final WSClient client = new WSClient()) {
-                    client.ws.connect(handler, new URI("ws://localhost:14001/ws/sensinact")).get();
-                    barrier.await();
+                } catch (JacksonException e) {
+                    fail("Error parsing WS response", e);
                 }
+            };
 
-                if (error.get() != null) {
-                    fail(error.get());
-                }
-
-                assertNotNull(resultHolder.get(), "No data received");
-            } catch (Exception e) {
-                // Wait a bit: the websocket server was likely not ready
-                Thread.sleep(2000);
-                continue;
-            } finally {
-                ws.stop();
-                ws.destroy();
+            try (final WSClient client = new WSClient()) {
+                client.ws.connect(handler, new URI("ws://localhost:14001/ws/sensinact")).get();
+                barrier.await(10, SECONDS);
             }
-        }
+
+            if (error.get() != null) {
+                fail(error.get());
+            }
+
+            return resultHolder.get();
+        });
     }
 }

@@ -35,10 +35,24 @@ public record ImmutableResourceSnapshot(ServiceSnapshot service, String name, Va
         boolean multiple) implements ResourceSnapshot {
 
     public ImmutableResourceSnapshot {
+        metadata = immutableMetadata(metadata);
+    }
+
+    /**
+     * A copy of the metadata that cannot be changed. This is done for every resource of a listing, so it uses a loop
+     * and no stream.
+     */
+    private static Map<String, Object> immutableMetadata(Map<String, Object> metadata) {
+        if (metadata == null || metadata.isEmpty()) {
+            return Map.of();
+        }
         // We must be careful as <code>null</code> is a valid metadata value
-        metadata = metadata == null ? Map.of() :
-            metadata.entrySet().stream().anyMatch(e -> e.getValue() == null || e.getKey() == null) ?
-            Collections.unmodifiableMap(new HashMap<>(metadata)) : Map.copyOf(metadata);
+        for (Map.Entry<String, Object> e : metadata.entrySet()) {
+            if (e.getValue() == null || e.getKey() == null) {
+                return Collections.unmodifiableMap(new HashMap<>(metadata));
+            }
+        }
+        return Map.copyOf(metadata);
     }
 
     /**

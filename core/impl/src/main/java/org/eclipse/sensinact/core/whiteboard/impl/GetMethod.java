@@ -51,8 +51,8 @@ class GetMethod extends AbstractResourceMethod implements WhiteboardGet<Object> 
             final Map<Object, Object> params = new HashMap<>();
             params.put(GetSegment.RESULT_TYPE, resourceType);
             params.put(GetSegment.CACHED_VALUE, cachedValue);
-            Object result = super.invoke(modelPackageUri, model, provider, service, resource, params, GetParam.class,
-                    GetParam::value);
+            Object result = super.invoke(modelPackageUri, model, provider, service, resource, params, null,
+                    GetParam.class, GetParam::value);
 
             Promise<TimedValue<?>> toReturn;
             if (result instanceof Promise<?> p) {

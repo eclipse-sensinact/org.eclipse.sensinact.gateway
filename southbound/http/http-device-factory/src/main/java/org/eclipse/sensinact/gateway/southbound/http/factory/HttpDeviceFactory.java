@@ -15,6 +15,10 @@ package org.eclipse.sensinact.gateway.southbound.http.factory;
 import static java.util.stream.Collectors.toMap;
 
 import java.lang.reflect.Array;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -76,31 +80,131 @@ public class HttpDeviceFactory {
     private ScheduledThreadPoolExecutor scheduledExecutor;
 
     /**
+     * Name of the factory configuration, to attribute the failures of the requests
+     * to their source
+     */
+    private String configName;
+
+    /**
      * Component activated
      *
      * @throws Exception Error starting HTTP client
      */
     @Activate
-    void activate(final HttpDeviceFactoryConfiguration configuration) throws Exception {
-        scheduledExecutor = new ScheduledThreadPoolExecutor(1);
+    void activate(final HttpDeviceFactoryConfiguration configuration, final Map<String, Object> properties)
+            throws Exception {
+        configName = configurationName(properties);
         final ObjectMapper mapper = JsonMapper.builder()
                 .configure(EnumFeature.READ_ENUMS_USING_TO_STRING, false)
                 .configure(EnumFeature.WRITE_ENUMS_USING_TO_STRING, false)
                 .build();
 
-        final HttpDeviceFactoryConfigurationTaskDTO[] oneShotTasks = loadTasks(mapper,
-                HttpDeviceFactoryConfigurationTaskDTO.class, configuration.tasks_oneshot());
+        final HttpDeviceFactoryConfigurationTaskDTO[] oneShotTasks;
+        final HttpDeviceFactoryConfigurationPeriodicDTO[] periodicTasks;
+        try {
+            oneShotTasks = loadTasks(mapper, HttpDeviceFactoryConfigurationTaskDTO.class,
+                    configuration.tasks_oneshot());
+            periodicTasks = loadTasks(mapper, HttpDeviceFactoryConfigurationPeriodicDTO.class,
+                    configuration.tasks_periodic());
+        } catch (final Exception e) {
+            // Otherwise only the component framework reports it, and no task runs
+            logger.error("Invalid HTTP task configuration: {}", e.getMessage());
+            throw e;
+        }
+
+        // Refuse an invalid mapping before running any task
+        validateMappings(oneShotTasks);
+        validateMappings(periodicTasks);
+
+        scheduledExecutor = new ScheduledThreadPoolExecutor(1);
+
         if (oneShotTasks != null) {
             for (HttpDeviceFactoryConfigurationTaskDTO task : oneShotTasks) {
                 runTask(new ParsedHttpTask(task));
             }
         }
 
-        final HttpDeviceFactoryConfigurationPeriodicDTO[] periodicTasks = loadTasks(mapper,
-                HttpDeviceFactoryConfigurationPeriodicDTO.class, configuration.tasks_periodic());
         if (periodicTasks != null) {
             for (HttpDeviceFactoryConfigurationPeriodicDTO task : periodicTasks) {
                 runScheduledTask(new ParsedHttpPeriodicTask(task));
+            }
+        }
+    }
+
+    /**
+     * Gets the name of a factory configuration: the part of its PID after the
+     * <code>~</code> separator, or the whole PID if there is none
+     *
+     * @param properties Component properties
+     * @return The name, or <code>unknown</code> if there is no PID
+     */
+    static String configurationName(final Map<String, Object> properties) {
+        final Object pid = properties == null ? null : properties.get("service.pid");
+        if (pid == null) {
+            return "unknown";
+        }
+        final String str = pid.toString();
+        final int idx = str.indexOf('~');
+        return idx >= 0 && idx < str.length() - 1 ? str.substring(idx + 1) : str;
+    }
+
+    /**
+     * Adds the description of the source to the context of a payload, so that
+     * the device factory names it in its logs
+     *
+     * @param context Context of the payload (response headers)
+     * @param url     URL of the task
+     * @return A new context with the source
+     */
+    private static Map<String, String> sourceContext(final Map<String, String> context, final String url) {
+        final Map<String, String> withSource = new HashMap<>(context);
+        withSource.put(IDeviceMappingHandler.CONTEXT_SOURCE, "HTTP " + url);
+        return withSource;
+    }
+
+    /**
+     * Reports the failure of a request: like the errors of the payload, it
+     * follows <code>log.errors</code> and <code>log.errors.interval</code> of the
+     * mapping of the task
+     *
+     * @param task   Task whose request failed
+     * @param format Message format
+     * @param args   Message arguments, the last one can be an exception
+     */
+    private void reportRequestFailure(final ParsedHttpTask task, final String format, final Object... args) {
+        // Name the configuration, so that a failure can be attributed to its source
+        final String namedFormat = "HTTP configuration '{}': " + format;
+        final Object[] namedArgs = new Object[args.length + 1];
+        namedArgs[0] = configName;
+        System.arraycopy(args, 0, namedArgs, 1, args.length);
+
+        if (task.mapping != null) {
+            mappingHandler.reportRequestFailure(task.mapping, namedFormat, namedArgs);
+        } else {
+            // Without mapping, there are no options to apply
+            logger.error(namedFormat, namedArgs);
+        }
+    }
+
+    /**
+     * Checks the mapping of each task
+     *
+     * @param tasks Tasks, can be null
+     * @throws IllegalArgumentException Invalid mapping
+     */
+    private void validateMappings(final HttpDeviceFactoryConfigurationTaskDTO[] tasks) {
+        if (tasks == null) {
+            return;
+        }
+
+        for (final HttpDeviceFactoryConfigurationTaskDTO task : tasks) {
+            if (task.mapping != null) {
+                try {
+                    mappingHandler.validate(task.mapping);
+                } catch (IllegalArgumentException e) {
+                    logger.error("Invalid mapping for {}: {}", task.url, e.getMessage());
+                    throw e;
+                }
             }
         }
     }
@@ -157,6 +261,18 @@ public class HttpDeviceFactory {
      */
     private void runTask(final ParsedHttpTask task) {
         try {
+            if (task.url.startsWith("file://")) {
+                Path path = Path.of(URI.create(task.url));
+                byte[] content = Files.readAllBytes(path);
+                try {
+                    mappingHandler.handle(task.mapping, sourceContext(Map.of(), task.url), content);
+                } catch (DeviceFactoryException e) {
+                    // Already reported by the device factory
+                    logger.debug("Error parsing input from {}: {}", task.url, e.getMessage(), e);
+                }
+                return;
+            }
+
             // Client is already configured
             final HttpClient client = rcSharer.newClient(task);
             client.start();
@@ -164,6 +280,10 @@ public class HttpDeviceFactory {
             // Prepare request
             final Request request = client.newRequest(task.url);
             request.method(task.method);
+            if (task.timeout > 0) {
+                // The client only applies it to the connection
+                request.timeout(task.timeout, TimeUnit.SECONDS);
+            }
             request.headers((headers) -> {
                 for (final KeyValue<String, String> header : task.getHeaders()) {
                     headers.add(header.key(), header.value());
@@ -192,7 +312,7 @@ public class HttpDeviceFactory {
 
                 @Override
                 public void onFailure(final Response response, final Throwable failure) {
-                    logger.error("Error accessing {}: {} ({})", task.url, failure.getMessage(),
+                    reportRequestFailure(task, "Error accessing {}: {} ({})", task.url, failure.getMessage(),
                             failure.getClass().getName(), failure);
                 }
 
@@ -201,12 +321,14 @@ public class HttpDeviceFactory {
                     final int status = response.getStatus();
                     if (status >= 200 && status < 300) {
                         try {
-                            mappingHandler.handle(task.mapping, headers.get(), getContent());
+                            mappingHandler.handle(task.mapping, sourceContext(headers.get(), task.url),
+                                    getContent());
                         } catch (DeviceFactoryException e) {
-                            logger.error("Error parsing input from {}: {}", task.url, e.getMessage(), e);
+                            // Already reported by the device factory
+                            logger.debug("Error parsing input from {}: {}", task.url, e.getMessage(), e);
                         }
                     } else {
-                        logger.error("HTTP error {} accessing {}", status, task.url);
+                        reportRequestFailure(task, "HTTP error {} accessing {}", status, task.url);
                     }
                 }
 
@@ -217,7 +339,7 @@ public class HttpDeviceFactory {
                 }
             });
         } catch (Exception ex) {
-            logger.error("Error querying {}", task.url, ex);
+            reportRequestFailure(task, "Error querying {}", task.url, ex);
         }
     }
 

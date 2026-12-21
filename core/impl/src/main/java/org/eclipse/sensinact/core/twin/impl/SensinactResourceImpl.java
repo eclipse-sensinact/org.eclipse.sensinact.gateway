@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.emf.ecore.EOperation;
 import org.eclipse.emf.ecore.EStructuralFeature;
 import org.eclipse.emf.ecore.ETypedElement;
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.eclipse.sensinact.core.command.GetLevel;
 import org.eclipse.sensinact.core.command.impl.CommandScopedImpl;
 import org.eclipse.sensinact.core.model.ResourceType;
@@ -149,7 +150,7 @@ public class SensinactResourceImpl extends CommandScopedImpl implements Sensinac
 
         try {
             final boolean hasExternalSetter;
-            ResourceMetadata metadata = (ResourceMetadata) EMFUtil.getMergedModelMetadataView(resource);
+            ResourceMetadata metadata = (ResourceMetadata) EMFUtil.getReadOnlyMetadataView(resource);
             if (metadata != null) {
                 // Resource created by ResourceBuilder
                 hasExternalSetter = metadata.isExternalSet();
@@ -203,7 +204,7 @@ public class SensinactResourceImpl extends CommandScopedImpl implements Sensinac
         // Check if the resource is pull based
         final boolean hasExternalGetter;
         final Duration cacheThreshold;
-        ResourceMetadata metadata = (ResourceMetadata) EMFUtil.getMergedModelMetadataView(resource);
+        ResourceMetadata metadata = (ResourceMetadata) EMFUtil.getReadOnlyMetadataView(resource);
         if (metadata != null) {
             // Resource created by ResourceBuilder
             hasExternalGetter = metadata.isExternalGet();
@@ -295,6 +296,11 @@ public class SensinactResourceImpl extends CommandScopedImpl implements Sensinac
 
     @Override
     public Promise<Object> act(Map<String, Object> parameters) {
+        return act(parameters, null);
+    }
+
+    @Override
+    public Promise<Object> act(Map<String, Object> parameters, SensinactUser user) {
         checkValid();
         if (getResourceType() != ResourceType.ACTION) {
             throw new UnsupportedOperationException(
@@ -302,7 +308,7 @@ public class SensinactResourceImpl extends CommandScopedImpl implements Sensinac
                             + " is not an ACTION. Only ACTION resources can use the ACT operation");
         }
 
-        return modelNexus.act(provider, serviceName, resource, parameters);
+        return modelNexus.act(provider, serviceName, resource, parameters, user);
     }
 
     @Override
@@ -341,9 +347,8 @@ public class SensinactResourceImpl extends CommandScopedImpl implements Sensinac
             return (TimedValue<List<T>>) tv;
         }
         Object value = tv.getValue();
-        if(value instanceof List) {
-            return (TimedValue<List<T>>) tv;
-        } else if(value instanceof Collection<?> c) {
+        // We always copy the list to prevent leaking the internals
+        if(value instanceof Collection<?> c) {
             List<T> list = (List<T>) List.copyOf(c);
             return new DefaultTimedValue<>(list, tv.getTimestamp());
         } else {

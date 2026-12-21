@@ -42,8 +42,8 @@ class SetMethod extends AbstractResourceMethod implements WhiteboardSet<Object> 
         params.put(SetSegment.CACHED_VALUE, cachedValue);
         params.put(SetSegment.NEW_VALUE, newValue);
         try {
-            Object result = super.invoke(modelPackageUri, model, provider, service, resource, params, SetParam.class,
-                    SetParam::value);
+            Object result = super.invoke(modelPackageUri, model, provider, service, resource, params, null,
+                    SetParam.class, SetParam::value);
             Promise<TimedValue<?>> toReturn;
             if (result instanceof Promise<?> p) {
                 toReturn = pf.resolvedWith(p).map(o -> convertToTvIfNeeded(o, resourceType, cachedValue));

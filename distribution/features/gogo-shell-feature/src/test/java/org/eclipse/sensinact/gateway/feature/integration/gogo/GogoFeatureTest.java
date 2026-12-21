@@ -12,8 +12,6 @@
 **********************************************************************/
 package org.eclipse.sensinact.gateway.feature.integration.gogo;
 
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import org.eclipse.sensinact.gateway.feature.utilities.test.ServerProcessHandler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,19 +33,8 @@ public class GogoFeatureTest {
 
     @Test
     void checkPrompt() throws Exception {
-        // Clear current output
-        server.getOutput(true);
-
-        boolean prompt = false;
-        for (int i = 0; i < 5; i++) {
-            server.sendCommand("");
-            prompt = server.getOutput(true).endsWith("g! ");
-            if (prompt)
-                break;
-            Thread.sleep(1000);
-        }
-
-        assertTrue(prompt, "No shell prompt");
+        // A log line can follow the prompt
+        server.await(() -> server.getOutput().contains("g! ") ? true : null);
     }
 
 }

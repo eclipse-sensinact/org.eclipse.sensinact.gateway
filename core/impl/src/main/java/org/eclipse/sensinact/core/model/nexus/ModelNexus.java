@@ -22,10 +22,12 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -57,6 +59,7 @@ import org.eclipse.emf.ecore.EcorePackage;
 import org.eclipse.emf.ecore.resource.Resource;
 import org.eclipse.emf.ecore.resource.ResourceSet;
 import org.eclipse.emf.ecore.util.EcoreUtil;
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.eclipse.sensinact.core.command.impl.ActionHandler;
 import org.eclipse.sensinact.core.command.impl.ResourcePullHandler;
 import org.eclipse.sensinact.core.command.impl.ResourcePushHandler;
@@ -128,9 +131,9 @@ public class ModelNexus {
         this(resourceSet, ProviderPackage, accumulator, new SensinactWhiteboard(null, null) {
             @Override
             public Promise<Object> act(String modelPackageUri, String model, String provider, String service,
-                    String resource, Map<String, Object> arguments) {
+                    String resource, Map<String, Object> arguments, SensinactUser user) {
                 if (actionHandler != null) {
-                    return actionHandler.act(modelPackageUri, model, provider, service, resource, arguments);
+                    return actionHandler.act(modelPackageUri, model, provider, service, resource, arguments, user);
                 }
                 throw new RuntimeException("No action handler set");
             }
@@ -406,6 +409,27 @@ public class ModelNexus {
         return createServiceInstance(provider, serviceName, serviceEClass, null);
     }
 
+    /**
+     * Creates the instance of a service for a provider.
+     * <p>
+     * For a service the model declares, {@code serviceEClass} is honoured when it is
+     * a sub type of the declared service type, and refused when it is unrelated to
+     * it - see {@link #selectServiceEClass(EClass, EClass, String)}. For a service
+     * the model does not declare, which only exists on a {@link DynamicProvider},
+     * the instance is created with {@code serviceEClass} as it stands.
+     *
+     * @param provider         the provider to create the service instance on
+     * @param serviceName      the name of the service
+     * @param serviceEClass    the EClass to use, may be {@code null} to take the
+     *                         declared one
+     * @param serviceReference the declared service reference, or {@code null} to
+     *                         look it up by name
+     * @return the new service instance
+     * @throws IllegalArgumentException if the provider neither declares the service
+     *                                  nor is a {@link DynamicProvider}, or if
+     *                                  {@code serviceEClass} is unrelated to the
+     *                                  declared service type
+     */
     public Service createServiceInstance(Provider provider, String serviceName, EClass serviceEClass,
             EReference serviceReference) {
         String providerName = provider.getId();
@@ -424,11 +448,92 @@ public class ModelNexus {
             service = (Service) EcoreUtil.create(serviceEClass);
             ((DynamicProvider) provider).getServices().put(serviceName, service);
         } else {
-            service = (Service) EcoreUtil.create((EClass) serviceFeature.get().getEType());
+            EClass declared = (EClass) serviceFeature.get().getEType();
+            service = (Service) EcoreUtil.create(selectServiceEClass(declared, serviceEClass, serviceName));
             provider.eSet(serviceFeature.get(), service);
         }
         accumulator.addService(packageUri, modelName, providerName, serviceName);
         return service;
+    }
+
+    /**
+     * Picks the {@link EClass} a service instance is created with. A model declares
+     * a service with one EClass, and a caller may ask for a sub type of it, which is
+     * the only way a service can carry more resources than its declaration lists.
+     * <p>
+     * The rule is the one {@code EMFCompareUtil} already applies to an incoming
+     * service instance: a sub type is honoured, the declared type itself and any
+     * super type of it leave the declaration in place, and an unrelated EClass is
+     * refused rather than silently dropped.
+     *
+     * @param declared    the EClass the model declares for the service
+     * @param requested   the EClass the caller asked for, may be {@code null}
+     * @param serviceName the name of the service, for the error message
+     * @return the EClass to instantiate, never {@code null}
+     * @throws IllegalArgumentException if {@code requested} is neither a sub type
+     *                                  nor a super type of {@code declared}
+     */
+    private EClass selectServiceEClass(EClass declared, EClass requested, String serviceName) {
+        if (requested == null || requested == declared) {
+            return declared;
+        }
+        if (declared.isSuperTypeOf(requested)) {
+            return requested;
+        }
+        if (requested.isSuperTypeOf(declared)) {
+            return declared;
+        }
+        throw new IllegalArgumentException("The service " + serviceName + " is declared as " + declared.getName()
+                + ", which is unrelated to the requested " + requested.getName());
+    }
+
+    /**
+     * Retypes the stored instance of a service to a sub type of its current EClass,
+     * keeping every value and all the metadata it already carries. The resources the
+     * sub type adds exist from then on, and read as unset until they are given a
+     * value.
+     * <p>
+     * A request for the EClass the instance already has, or for a super type of it,
+     * is a no-op and returns the instance unchanged. This matters for every caller
+     * that passes the EClass its model declares, such as
+     * {@code SetValueCommand}: a service that was retyped must not be downgraded
+     * again by the next value push.
+     *
+     * @param provider     the provider holding the service, must be stored in this
+     *                     nexus
+     * @param serviceName  the name of the service
+     * @param serviceEClass the EClass to retype the instance to
+     * @return the stored service instance, retyped if it had to be
+     * @throws IllegalArgumentException if there is no such service instance, or if
+     *                                  {@code serviceEClass} is unrelated to the
+     *                                  EClass of the stored instance
+     */
+    public Service retypeServiceInstance(Provider provider, String serviceName, EClass serviceEClass) {
+        Service existing = provider.getService(serviceName);
+        if (existing == null) {
+            throw new IllegalArgumentException(
+                    "There is no service instance " + serviceName + " on provider " + provider.getId());
+        }
+        if (existing.eClass() == serviceEClass || serviceEClass.isSuperTypeOf(existing.eClass())) {
+            return existing;
+        }
+        if (!existing.eClass().isSuperTypeOf(serviceEClass)) {
+            throw new IllegalArgumentException("The stored service " + serviceName + " of provider "
+                    + provider.getId() + " is a " + existing.eClass().getName()
+                    + ", which is unrelated to the requested " + serviceEClass.getName());
+        }
+
+        Service retyped = (Service) EcoreUtil.create(serviceEClass);
+        existing.eClass().getEAllStructuralFeatures().forEach(f -> retyped.eSet(f, existing.eGet(f)));
+
+        Optional<EReference> serviceFeature = getServiceReferencesForModel(provider.eClass())
+                .filter(ref -> serviceName.equals(ref.getName())).findFirst();
+        if (serviceFeature.isPresent()) {
+            provider.eSet(serviceFeature.get(), retyped);
+        } else {
+            ((DynamicProvider) provider).getServices().put(serviceName, retyped);
+        }
+        return retyped;
     }
 
     private void handleDataUpdate(Provider provider, String serviceName, Service service,
@@ -440,18 +545,20 @@ public class ModelNexus {
         ResourceValueMetadata metadata = service.getMetadata().get(resourceFeature);
 
         Map<String, Object> oldMetaData = null;
-        Object oldValue = service.eGet(resourceFeature);
+        Object oldValue = doGetResourceValue(service, resourceFeature);
         if (metadata != null) {
-            oldMetaData = EMFCompareUtil.extractMetadataMap(oldValue, metadata, resourceFeature);
+            oldMetaData = EMFUtil.toMetadataAttributesToMap(metadata, resourceFeature);
         }
-        if (oldValue == null) {
+        boolean newResource = false;
+        if(metadata == null || metadata.getTimestamp() == null) {
+            // New resource addition
             accumulator.addResource(packageUri, modelName, providerName, serviceName, resourceFeature.getName());
+            newResource = true;
         }
 
         // Allow an update if the resource didn't exist or if the update timestamp is
         // equal to or after the one of the current value
-        if (metadata == null || metadata.getTimestamp() == null
-                || !metadata.getTimestamp().isAfter(metaTimestamp.plusMillis(1))) {
+        if (newResource || (metaTimestamp.compareTo(metadata.getTimestamp()) >= 0)) {
             EClassifier resourceType = resourceFeature.getEType();
 
             if (metadata == null) {
@@ -460,6 +567,8 @@ public class ModelNexus {
             }
             metadata.setTimestamp(metaTimestamp);
 
+            // Holds an immutable snapshot of the value if it is a {@link Collection}
+            // to prevent race conditions when the underlying EMF list is later modified.
             final Object storedData;
 
             // Handle multi-valued features (collections)
@@ -475,12 +584,12 @@ public class ModelNexus {
                             list.add(EMFUtil.convertToTargetType(resourceType, item));
                         }
                     }
-                    storedData = list;
+                    storedData = List.copyOf(list);
                 } else if (data == null) {
                     @SuppressWarnings("unchecked")
                     EList<Object> list = (EList<Object>) service.eGet(resourceFeature);
                     list.clear();
-                    storedData = list;
+                    storedData = List.of();
                 } else {
                     // Single value for a multi-valued feature - add it to the list
                     @SuppressWarnings("unchecked")
@@ -491,7 +600,7 @@ public class ModelNexus {
                     } else {
                         list.add(EMFUtil.convertToTargetType(resourceType, data));
                     }
-                    storedData = list;
+                    storedData = List.copyOf(list);
                 }
             } else {
                 // Handle single-valued features
@@ -503,15 +612,27 @@ public class ModelNexus {
                 service.eSet(resourceFeature, storedData);
             }
 
-            Map<String, Object> newMetaData = EMFCompareUtil.extractMetadataMap(storedData, metadata, resourceFeature);
+            Map<String, Object> newMetaData = EMFUtil.toMetadataAttributesToMap(metadata, resourceFeature);
 
             accumulator.resourceValueUpdate(packageUri, modelName, providerName, serviceName, resourceFeature.getName(),
                     resourceType.getInstanceClass(), oldValue, storedData, newMetaData, metaTimestamp);
-            accumulator.metadataValueUpdate(packageUri, modelName, providerName, serviceName, resourceFeature.getName(),
-                    oldMetaData, newMetaData, timestamp);
+            if (newResource) {
+                accumulator.metadataValueUpdate(packageUri, modelName, providerName, serviceName, resourceFeature.getName(),
+                        storedData, oldMetaData, newMetaData, timestamp);
+            }
         } else {
             return;
         }
+    }
+
+    private Object doGetResourceValue(Service service, EStructuralFeature resourceFeature) {
+        Object oldValue = service.eGet(resourceFeature);
+        // Holds an immutable snapshot of the value if it is a {@link Collection}
+        // to prevent race conditions when the underlying EMF list is later modified.
+        if(oldValue instanceof Collection<?> c) {
+            oldValue = List.copyOf(c);
+        }
+        return oldValue;
     }
 
     /**
@@ -666,6 +787,7 @@ public class ModelNexus {
     private EAttribute doCreateResource(EClass service, String resource, Class<?> type, Instant timestamp,
             Object defaultValue, Map<String, Object> defaultMetadata, List<MetadataValue> metadata, boolean hasGetter,
             long getterCacheMs, boolean hasSetter, int lowerBound, int upperBound) {
+        assertEClassIsExtendable(service);
         assertResourceNotExist(service, resource);
         ResourceMetadata resourceMetaData = EMFUtil.createResourceAttribute(service, resource, type, defaultValue,
                 lowerBound, upperBound);
@@ -686,6 +808,36 @@ public class ModelNexus {
             m.put(entry.getKey(), EMFUtil.createMetadataValue(null, entry.getValue()));
         }
         return new BasicEMap<>(m);
+    }
+
+    /**
+     * Refuses to add a feature to an EClass that has generated Java.
+     * <p>
+     * A generated {@code EObject} answers {@code eClass() == eStaticClass()}, so EMF
+     * resolves its features through the generated switches, which cannot know a
+     * feature added at run time: {@code eDerivedStructuralFeatureID} falls through to
+     * the open-feature path, which calls back into the custom
+     * {@code Service.eIsSet(EStructuralFeature)}, and the two recurse until the stack
+     * is gone. Worse, a generated EClass is a singleton of its package, so the damage
+     * is not confined to one model - adding a resource to {@code Admin}, which every
+     * provider of every model shares, breaks every later {@code createProvider}.
+     * <p>
+     * Extending a <em>sub type</em> of a generated EClass is safe and is the supported
+     * way to add resources to a service the core declares: the instances of a sub type
+     * created at run time are not answered by the generated switches. See
+     * {@code SensinactEMFProvider.getOrCreateService(String, EClass)}.
+     *
+     * @param eClass the EClass a feature would be added to
+     * @throws IllegalArgumentException if {@code eClass} has a generated
+     *                                  implementation
+     */
+    private void assertEClassIsExtendable(EClass eClass) {
+        if (eClass.getInstanceClassName() != null) {
+            throw new IllegalArgumentException("The EClass " + eClass.getName() + " of package "
+                    + eClass.getEPackage().getNsURI() + " has a generated implementation and cannot be given features"
+                    + " at run time. Declare them in its Ecore model, or use a sub type of it for the service of one"
+                    + " provider.");
+        }
     }
 
     private void assertResourceNotExist(EClass service, String resource) {
@@ -724,6 +876,7 @@ public class ModelNexus {
     }
 
     private EReference doCreateService(EClass model, String refName, String serviceModelName, Instant timestamp) {
+        assertEClassIsExtendable(model);
         EPackage ePackage = model.getEPackage();
         EClass service = EMFUtil.createEClass(NamingUtils.sanitizeName(serviceModelName, false), ePackage, null,
                 ProviderPackage.Literals.SERVICE);
@@ -825,10 +978,11 @@ public class ModelNexus {
             EMFUtil.handleMetadataValue(fcm, timestamp, value);
         }
         Map<String, Object> newMetadata = EMFUtil.toMetadataAttributesToMap(metadata, resource);
+        Object dataValue = resource instanceof EStructuralFeature esf ? doGetResourceValue(svc, esf) : null;
 
         notificationAccumulator.get().metadataValueUpdate(provider.eClass().getEPackage().getNsURI(),
-                EMFUtil.getModelName(provider.eClass()), provider.getId(), serviceName, resource.getName(), oldMetadata,
-                newMetadata, timestamp);
+                EMFUtil.getModelName(provider.eClass()), provider.getId(), serviceName, resource.getName(),
+                dataValue, oldMetadata, newMetadata, timestamp);
     }
 
     public void unsetResourceMetadata(Provider provider, EStructuralFeature svcFeature, ETypedElement resource,
@@ -880,10 +1034,10 @@ public class ModelNexus {
             return;
         }
         Map<String, Object> newMetadata = EMFUtil.toMetadataAttributesToMap(metadata, resource);
-
+        Object dataValue = resource instanceof EStructuralFeature esf ? doGetResourceValue(svc, esf) : null;
         notificationAccumulator.get().metadataValueUpdate(provider.eClass().getEPackage().getNsURI(),
-                EMFUtil.getModelName(provider.eClass()), provider.getId(), serviceName, resource.getName(), oldMetadata,
-                newMetadata, timestamp);
+                EMFUtil.getModelName(provider.eClass()), provider.getId(), serviceName, resource.getName(),
+                dataValue, oldMetadata, newMetadata, timestamp);
     }
 
     public Set<String> getModelNames() {
@@ -956,7 +1110,11 @@ public class ModelNexus {
     public Map<String, EClass> getDefinedServiceForProvider(Provider provider) {
         Map<String, EClass> result = new LinkedHashMap<>();
         getServiceReferencesForModel(provider.eClass()).forEach((feature) -> {
-            result.put(feature.getName(), feature.getEReferenceType());
+            // The stored instance may be a sub type of the declared service type. It is the
+            // instance that decides which resources a service has, exactly as the services map
+            // of a DynamicProvider does below, and as Provider.getServiceEClass(String) does.
+            Service instance = provider.eIsSet(feature) ? (Service) provider.eGet(feature) : null;
+            result.put(feature.getName(), instance == null ? feature.getEReferenceType() : instance.eClass());
         });
 
         if (provider instanceof DynamicProvider) {
@@ -968,8 +1126,9 @@ public class ModelNexus {
     public Map<String, Entry<EClass, Service>> getServiceInstancesForProvider(Provider provider) {
         Map<String, Entry<EClass, Service>> result = new LinkedHashMap<>();
         getServiceReferencesForModel(provider.eClass()).forEach((feature) -> {
-            result.put(feature.getName(), new AbstractMap.SimpleImmutableEntry<>((EClass) feature.getEType(),
-                    provider.eIsSet(feature) ? (Service) provider.eGet(feature) : null));
+            Service instance = provider.eIsSet(feature) ? (Service) provider.eGet(feature) : null;
+            result.put(feature.getName(), new AbstractMap.SimpleImmutableEntry<>(
+                    instance == null ? (EClass) feature.getEType() : instance.eClass(), instance));
         });
 
         if (provider instanceof DynamicProvider) {
@@ -991,23 +1150,85 @@ public class ModelNexus {
     }
 
     public Stream<ETypedElement> getResourcesForService(EClass svcClass) {
-        return Stream.concat(
-                Stream.concat(
-                        svcClass.getEAllAttributes().stream()
-                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE),
-                        svcClass.getEAllOperations().stream()
-                                .filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE)
-                                .filter(Predicate
-                                        .not(ProviderPackage.Literals.SERVICE___EIS_SET__ESTRUCTURALFEATURE::equals))),
-                svcClass.getEAllReferences().stream().filter(EReference::isContainment).filter(ref -> {
-                    return ref != ProviderPackage.Literals.SERVICE__METADATA;
-                }).filter(o -> o.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE));
+        return EMFUtil.getServiceResources(svcClass).stream();
+    }
+
+    /**
+     * The same resources as {@link #getResourcesForService(EClass)}, in the same order, read one at a time with no
+     * stream: a caller that stops at the first one, or only needs the names, makes as few as it reads.
+     *
+     * @param svcClass the class of the service
+     * @return an iterator over the attributes, then the operations, then the containment references of the class
+     */
+    public Iterator<ETypedElement> iterateResourcesForService(EClass svcClass) {
+        final List<EAttribute> attributes = svcClass.getEAllAttributes();
+        final List<EOperation> operations = svcClass.getEAllOperations();
+        final List<EReference> references = svcClass.getEAllReferences();
+        return new Iterator<>() {
+            private int phase;
+            private int index;
+            private ETypedElement next = advance();
+
+            private ETypedElement advance() {
+                while (true) {
+                    switch (phase) {
+                    case 0:
+                        while (index < attributes.size()) {
+                            EAttribute attribute = attributes.get(index++);
+                            if (attribute.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE) {
+                                return attribute;
+                            }
+                        }
+                        break;
+                    case 1:
+                        while (index < operations.size()) {
+                            EOperation operation = operations.get(index++);
+                            if (operation.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE
+                                    && !ProviderPackage.Literals.SERVICE___EIS_SET__ESTRUCTURALFEATURE
+                                            .equals(operation)) {
+                                return operation;
+                            }
+                        }
+                        break;
+                    case 2:
+                        while (index < references.size()) {
+                            EReference reference = references.get(index++);
+                            if (reference.isContainment() && reference != ProviderPackage.Literals.SERVICE__METADATA
+                                    && reference.getEContainingClass().getEPackage() != EcorePackage.eINSTANCE) {
+                                return reference;
+                            }
+                        }
+                        break;
+                    default:
+                        return null;
+                    }
+                    phase++;
+                    index = 0;
+                }
+            }
+
+            @Override
+            public boolean hasNext() {
+                return next != null;
+            }
+
+            @Override
+            public ETypedElement next() {
+                if (next == null) {
+                    throw new NoSuchElementException();
+                }
+                ETypedElement current = next;
+                next = advance();
+                return current;
+            }
+        };
     }
 
     public EOperation createActionResource(EClass serviceEClass, String name, Class<?> type,
             List<Entry<String, Class<?>>> namedParameterTypes, Map<String, Object> defaultMetadata,
             int lowerBound, int upperBound) {
 
+        assertEClassIsExtendable(serviceEClass);
         assertResourceNotExist(serviceEClass, name);
 
         List<EParameter> params = namedParameterTypes.stream()
@@ -1029,11 +1250,12 @@ public class ModelNexus {
      * @param service    Service reference
      * @param resource   Resource instance
      * @param parameters Call parameters
+     * @param user       Calling user, or null
      * @return The promise of the result of the action
      */
     public Promise<Object> act(Provider provider, EStructuralFeature service, ETypedElement resource,
-            Map<String, Object> parameters) {
-        return act(provider, service.getName(), resource, parameters);
+            Map<String, Object> parameters, SensinactUser user) {
+        return act(provider, service.getName(), resource, parameters, user);
     }
 
     /**
@@ -1043,17 +1265,18 @@ public class ModelNexus {
      * @param service    Service name
      * @param resource   Resource instance
      * @param parameters Call parameters
+     * @param user       Calling user, or null
      * @return The promise of the result of the action
      */
     public Promise<Object> act(Provider provider, String service, ETypedElement resource,
-            Map<String, Object> parameters) {
+            Map<String, Object> parameters, SensinactUser user) {
         if (whiteboard == null) {
             return Promises.failed(new IllegalAccessError("Trying to act on a value without an action handler"));
         }
 
         try {
             return whiteboard.act(provider.eClass().getEPackage().getNsURI(), EMFUtil.getModelName(provider.eClass()),
-                    provider.getId(), service, resource.getName(), parameters);
+                    provider.getId(), service, resource.getName(), parameters, user);
         } catch (Throwable t) {
             return Promises.failed(t);
         }
@@ -1245,7 +1468,12 @@ public class ModelNexus {
         Set<String> parents = childToParents.get(name);
         if (parents != null) {
             Instant now = Instant.now();
-            for (String parent : parents) {
+            // unlinkProviders removes the parent from the set
+            for (String parent : List.copyOf(parents)) {
+                // A link set in the future must not survive the deletion. Moving the timestamp
+                // back also lets the parent accept links older than the previous value
+                getOrInitializeResourceMetadata(providers.get(parent).getAdmin(),
+                        ProviderPackage.Literals.PROVIDER__LINKED_PROVIDERS).setTimestamp(now);
                 unlinkProviders(parent, name, now);
             }
             childToParents.remove(name);
@@ -1255,7 +1483,10 @@ public class ModelNexus {
 
         for (Provider provider : linked) {
             String id = provider.getId();
-            childToParents.getOrDefault(id, Set.of()).remove(name);
+            Set<String> linkParents = childToParents.get(id);
+            if (linkParents != null) {
+                linkParents.remove(name);
+            }
         }
 
         notificationAccumulator.get().removeProvider(modelPackageUri, model, name);
@@ -1273,12 +1504,30 @@ public class ModelNexus {
             // the incoming Provider my now be a dynamic provider, so we have to elevate and
             // replace the original
             DynamicProvider dynamicProvider = (DynamicProvider) EcoreUtil.create(provider.eClass());
-            original.eClass().getEAllStructuralFeatures().forEach(e -> dynamicProvider.eSet(e, provider.eGet(e)));
+            // Setting a service moves it: use a copy to keep the original intact if the save
+            // is refused. The links come from the original, as the copy would remap a link to
+            // itself: the update of the parents below redirects it
+            Provider copy = EcoreUtil.copy(original);
+            for (EStructuralFeature feature : original.eClass().getEAllStructuralFeatures()) {
+                Provider source = feature == ProviderPackage.Literals.PROVIDER__LINKED_PROVIDERS ? original : copy;
+                dynamicProvider.eSet(feature, source.eGet(feature));
+            }
+            // compareAndSet never updates the model of the admin service. This change of model
+            // is not notified
+            dynamicProvider.getAdmin().setModelPackageUri(provider.eClass().getEPackage().getNsURI());
+            dynamicProvider.getAdmin().setModel(EMFUtil.getModelName(provider.eClass()));
             original = dynamicProvider;
-            providers.put(id, dynamicProvider);
         }
 
         EMFCompareUtil.compareAndSet(provider, original, notificationAccumulator.get());
+
+        // Replace the stored provider last, to keep it if its replacement is refused
+        Provider replaced = providers.put(id, original);
+        if (replaced != original) {
+            for (String parent : childToParents.getOrDefault(id, Set.of())) {
+                Collections.replaceAll(providers.get(parent).getLinkedProviders(), replaced, original);
+            }
+        }
 
         return EcoreUtil.copy(original);
     }

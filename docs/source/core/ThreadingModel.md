@@ -16,7 +16,7 @@ Note that there is no intent for this to make bulk operations truly *atomic*, sp
 
 ### Notifications
 
-Once all of the updates and actions performed by a command have been processed then notifications for these actions are generated and sent using OSGi Typed Events. Using Typed Events ensures that notifications are delivered asynchronously and do not block the gateway thread. By delaying notifications until all of the updates are complete we can ensure that listeners do not act on partial data.
+Once all of the updates and actions performed by a command have been processed then notifications for these actions are generated and sent using OSGi Typed Events. Using Typed Events ensures that notifications are delivered asynchronously and do not block the gateway thread. By delaying notifications until all of the updates are complete we can ensure that listeners do not act on partial data. The topics used for these notifications are described in [Notification topics and subscriptions](Notifications.md).
 
 If multiple notifications are generated for the same resource (e.g. the value of a resource is updated twice) then these notifications will be *debounced* and collapsed into a single notification. This avoids sending confusing notifications for a value update that cannot be seen.
 

@@ -14,17 +14,22 @@ package org.eclipse.sensinact.core.emf.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import org.eclipse.emf.ecore.EClass;
+import org.eclipse.emf.ecore.EcoreFactory;
 import org.eclipse.emf.ecore.EcorePackage;
 import org.eclipse.sensinact.core.model.nexus.emf.EMFUtil;
 import org.eclipse.sensinact.gateway.geojson.GeoJsonObject;
 import org.eclipse.sensinact.gateway.geojson.GeoJsonType;
 import org.eclipse.sensinact.gateway.geojson.Point;
+import org.eclipse.sensinact.model.core.provider.ModelMetadata;
+import org.eclipse.sensinact.model.core.provider.ProviderFactory;
 import org.eclipse.sensinact.model.core.provider.ProviderPackage;
 import org.eclipse.sensinact.model.core.testdata.TestdataPackage;
 import org.junit.jupiter.api.Test;
@@ -92,6 +97,52 @@ public class EMFUtilTest {
     void testGetModelNameAnnotation() {
         String modelName = EMFUtil.getModelName(TestdataPackage.Literals.TEST_MODEL_WITH_ANNOTATION);
         assertEquals("TestModel", modelName);
+    }
+
+    @Test
+    void testGetModelNameFromMetadataOriginalName() {
+        EClass model = EcoreFactory.eINSTANCE.createEClass();
+        model.setName("sanitised");
+        ModelMetadata metadata = ProviderFactory.eINSTANCE.createModelMetadata();
+        metadata.setOriginalName("Original Name");
+        EMFUtil.addMetaDataAnnotation(model, metadata);
+
+        assertEquals("Original Name", EMFUtil.getModelName(model));
+    }
+
+    @Test
+    void testGetModelNameMetadataDetailOverridesContent() {
+        EClass model = EcoreFactory.eINSTANCE.createEClass();
+        model.setName("sanitised");
+        ModelMetadata metadata = ProviderFactory.eINSTANCE.createModelMetadata();
+        metadata.setOriginalName("Original Name");
+        EMFUtil.addMetaDataAnnotation(model, metadata);
+        model.getEAnnotation(EMFUtil.METADATA_ANNOTATION_SOURCE).getDetails().put("originalName", "From Details");
+
+        assertEquals("From Details", EMFUtil.getModelName(model));
+    }
+
+    @Test
+    void testGetModelNameWithoutAnnotationUsesClassName() {
+        EClass model = EcoreFactory.eINSTANCE.createEClass();
+        model.setName("plain");
+
+        assertEquals("plain", EMFUtil.getModelName(model));
+    }
+
+    @Test
+    void testGetModelNameDoesNotChangeTheMetadata() {
+        EClass model = EcoreFactory.eINSTANCE.createEClass();
+        model.setName("sanitised");
+        ModelMetadata metadata = ProviderFactory.eINSTANCE.createModelMetadata();
+        metadata.setOriginalName("Original Name");
+        EMFUtil.addMetaDataAnnotation(model, metadata);
+
+        EMFUtil.getModelName(model);
+
+        assertEquals(1, model.getEAnnotation(EMFUtil.METADATA_ANNOTATION_SOURCE).getContents().size());
+        assertSame(metadata, model.getEAnnotation(EMFUtil.METADATA_ANNOTATION_SOURCE).getContents().get(0));
+        assertEquals("Original Name", metadata.getOriginalName());
     }
 
     public record SubRecord(String subName, Number subValue) {

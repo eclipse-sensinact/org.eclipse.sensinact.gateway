@@ -13,19 +13,12 @@
 package org.eclipse.sensinact.gateway.feature.integration.northbound.security.oidc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
-import java.io.IOException;
-import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.net.http.HttpResponse.BodyHandlers;
 import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -108,8 +101,6 @@ class OIDCAuthenticatorIntegrationTest {
 
     @Test
     void testHttp() throws Exception {
-        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-
         Date start = new Date(Instant.now().minus(Duration.ofHours(1)).toEpochMilli());
         Date end = new Date(Instant.now().plus(Duration.ofHours(1)).toEpochMilli());
 
@@ -118,19 +109,17 @@ class OIDCAuthenticatorIntegrationTest {
                 .json(new JacksonSerializer<>(mapper))
                 .signWith(keyPair.getPrivate(), Jwts.SIG.RS512).compact();
 
-        awaitServer(client);
+        // The anonymous access is refused
+        server.awaitResponse(HttpRequest.newBuilder(URI.create("http://localhost:8083/sensinact")).GET().build(),
+                r -> 401 == r.statusCode());
 
         HttpRequest request = HttpRequest
                 .newBuilder(URI.create(
                         "http://localhost:8083/sensinact/providers/temp1/services/sensor/resources/temperature/GET"))
                 .header("Authorization", "Bearer " + token).GET().build();
 
-        HttpResponse<String> response = client.send(request, BodyHandlers.ofString());
-
-        assertEquals(200, response.statusCode());
-
-        assertFalse(response.body().isBlank());
-        assertTrue(response.body().contains("\"statusCode\":200"), () -> "Body was " + response.body());
+        HttpResponse<String> response = server.awaitResponse(request,
+                r -> 200 == r.statusCode() && r.body().contains("\"statusCode\":200"));
 
         Pattern valueCapture = Pattern.compile(".+\\\"value\\\":(\\d+\\.\\d+).+");
 
@@ -138,27 +127,5 @@ class OIDCAuthenticatorIntegrationTest {
 
         assertTrue(matcher.matches());
         assertEquals(15.0d, Double.parseDouble(matcher.group(1)), 30.0d);
-    }
-
-    private void awaitServer(HttpClient client) throws IOException, InterruptedException {
-        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:8083/sensinact")).GET().build();
-
-        // Try a few times to check an Http endpoint is there
-        for (int i = 0; i < 10; i++) {
-            if (!server.isAlive()) {
-                fail("Server process lost");
-            }
-
-            try {
-                HttpResponse<String> response = client.send(request, BodyHandlers.ofString());
-                if (401 == response.statusCode()) {
-                    return;
-                }
-            } catch (ConnectException | HttpConnectTimeoutException timeout) {
-                // Just try again in a little while
-            }
-            Thread.sleep(1000);
-        }
-        fail("Did not contact the server");
     }
 }

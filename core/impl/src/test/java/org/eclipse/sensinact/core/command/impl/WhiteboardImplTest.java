@@ -22,8 +22,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.lang.reflect.InvocationTargetException;
+import java.security.Principal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -50,6 +52,8 @@ import org.eclipse.sensinact.core.annotation.verb.SetParam;
 import org.eclipse.sensinact.core.annotation.verb.SetParam.SetSegment;
 import org.eclipse.sensinact.core.annotation.verb.UriParam;
 import org.eclipse.sensinact.core.annotation.verb.UriParam.UriSegment;
+import org.eclipse.sensinact.core.annotation.verb.UserParam;
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.eclipse.sensinact.core.command.AbstractSensinactCommand;
 import org.eclipse.sensinact.core.command.AbstractTwinCommand;
 import org.eclipse.sensinact.core.command.GetLevel;
@@ -208,11 +212,16 @@ public class WhiteboardImplTest {
     }
 
     Object act(String provider, String service, String resource, Map<String, Object> params) throws Throwable {
+        return act(provider, service, resource, r -> r.act(params));
+    }
+
+    Object act(String provider, String service, String resource, Function<SensinactResource, Promise<Object>> action)
+            throws Throwable {
         try {
             return thread.execute(new ResourceCommand<Object>(provider, service, resource) {
                 @Override
                 protected Promise<Object> call(SensinactResource resource, PromiseFactory pf) {
-                    return resource.act(params);
+                    return action.apply(resource);
                 }
             }).getValue();
         } catch (InvocationTargetException e) {
@@ -289,8 +298,126 @@ public class WhiteboardImplTest {
         }
     }
 
+    public static class UserActionTest {
+        @ACT(model = "foo", service = "user-actions", resource = "user")
+        public List<Object> user(@ActParam("value") String value, @UserParam SensinactUser user,
+                @UriParam(UriSegment.PROVIDER) String provider) {
+            return Arrays.asList(value, user, provider);
+        }
+    }
+
+    public static class UserParamOnGet {
+        @GET(model = "foo", service = "bad", resource = "rc")
+        public String get(@UserParam SensinactUser user) {
+            return null;
+        }
+    }
+
+    public static class UserParamWithGetParam {
+        @GET(model = "foo", service = "bad", resource = "rc")
+        public String get(@UserParam @GetParam(GetSegment.CACHED_VALUE) SensinactUser user) {
+            return null;
+        }
+    }
+
+    public static class UserParamOnSet {
+        @SET(model = "foo", service = "bad", resource = "rc")
+        public String set(@SetParam(SetSegment.NEW_VALUE) String value, @UserParam SensinactUser user) {
+            return null;
+        }
+    }
+
+    public static class UserParamWithWrongType {
+        @ACT(model = "foo", service = "bad", resource = "rc")
+        public String act(@UserParam String user) {
+            return null;
+        }
+    }
+
+    public static class UserWithoutUserParam {
+        @ACT(model = "foo", service = "bad", resource = "rc")
+        public String act(SensinactUser user) {
+            return null;
+        }
+    }
+
+    public static class PrincipalAsActParam {
+        @ACT(model = "foo", service = "bad", resource = "rc")
+        public String act(@ActParam("user") Principal user) {
+            return null;
+        }
+    }
+
+    public static class UserParamWithActParam {
+        @ACT(model = "foo", service = "bad", resource = "rc")
+        public String act(@UserParam @ActParam("user") SensinactUser user) {
+            return null;
+        }
+    }
+
+    public static class UserParamWithGetParamOnAct {
+        @ACT(model = "foo", service = "bad", resource = "rc")
+        public String act(@UserParam @GetParam(GetSegment.CACHED_VALUE) SensinactUser user) {
+            return null;
+        }
+    }
+
+    public static class UserParamWithSetParamOnAct {
+        @ACT(model = "foo", service = "bad", resource = "rc")
+        public String act(@UserParam @SetParam(SetSegment.NEW_VALUE) SensinactUser user) {
+            return null;
+        }
+    }
+
+    public static class UserParamWithUriParam {
+        @ACT(model = "foo", service = "bad", resource = "rc")
+        public String act(@UserParam @UriParam SensinactUser user) {
+            return null;
+        }
+    }
+
     @Nested
     class ActionTests {
+
+        @Test
+        void testUserParam() throws Throwable {
+            thread.addWhiteboardService(new UserActionTest(),
+                    Map.of("service.id", 42L, "sensiNact.whiteboard.resource", true));
+            String svc = "user-actions";
+            createProviders("foo", svc);
+
+            runRcCommand(PROVIDER_A, svc, "user", r -> {
+                assertEquals(List.of(new SimpleEntry<>("value", String.class)), r.getArguments());
+                return null;
+            });
+
+            SensinactUser bob = mock(SensinactUser.class);
+            SensinactUser forged = mock(SensinactUser.class);
+            // Both names the parameter can have, according to the compiler options
+            Map<String, Object> params = Map.of("value", "x", "user", forged, "arg1", forged);
+            assertEquals(List.of("x", bob, PROVIDER_A), act(PROVIDER_A, svc, "user", r -> r.act(params, bob)));
+            assertEquals(Arrays.asList("x", null, PROVIDER_A), act(PROVIDER_A, svc, "user", r -> r.act(params, null)));
+            assertEquals(Arrays.asList("x", null, PROVIDER_A), act(PROVIDER_A, svc, "user", params));
+        }
+
+        @Test
+        void testInvalidUserParam() {
+            Map<Object, String> invalid = Map.of(new UserParamOnGet(), "only supported by ACT methods",
+                    new UserParamWithGetParam(), "only supported by ACT methods",
+                    new UserParamOnSet(), "only supported by ACT methods",
+                    new UserParamWithWrongType(), "not of type " + SensinactUser.class.getName(),
+                    new UserWithoutUserParam(), "annotated with UserParam",
+                    new PrincipalAsActParam(), "annotated with UserParam",
+                    new UserParamWithActParam(), "another parameter annotation",
+                    new UserParamWithGetParamOnAct(), "another parameter annotation",
+                    new UserParamWithSetParamOnAct(), "another parameter annotation",
+                    new UserParamWithUriParam(), "another parameter annotation");
+            invalid.forEach((service, message) -> {
+                String error = assertThrows(IllegalArgumentException.class, () -> thread.addWhiteboardService(service,
+                        Map.of("service.id", 42L, "sensiNact.whiteboard.resource", true))).getMessage();
+                assertTrue(error.contains("UserParam") && error.contains(message), error);
+            });
+        }
 
         @Test
         void testAddActionResource() throws Throwable {
@@ -1125,6 +1252,16 @@ public class WhiteboardImplTest {
                         String provider, String service, String resource, Map<String, Object> arguments) {
                     return promiseFactory.resolved(provider);
                 }
+
+                @Override
+                public Promise<String> act(PromiseFactory promiseFactory, String modelPackageUri, String model,
+                        String provider, String service, String resource, Map<String, Object> arguments,
+                        SensinactUser user) {
+                    return user == null
+                            ? super.act(promiseFactory, modelPackageUri, model, provider, service, resource, arguments,
+                                    user)
+                            : promiseFactory.resolved(user.getUserId());
+                }
             };
 
             assertEquals(String.class, providerEchoHandler.getReturnType());
@@ -1138,6 +1275,9 @@ public class WhiteboardImplTest {
             // Test action
             assertEquals(PROVIDER_A, act(PROVIDER_A, svcName, "rc", Map.of()));
             assertEquals(PROVIDER_B, act(PROVIDER_B, svcName, "rc", Map.of()));
+            SensinactUser bob = mock(SensinactUser.class);
+            when(bob.getUserId()).thenReturn("bob");
+            assertEquals("bob", act(PROVIDER_A, svcName, "rc", r -> r.act(Map.of(), bob)));
 
             // Other kinds of access must fail
             assertThrows(IllegalArgumentException.class, () -> getValue(PROVIDER_A, svcName, "rc", String.class));

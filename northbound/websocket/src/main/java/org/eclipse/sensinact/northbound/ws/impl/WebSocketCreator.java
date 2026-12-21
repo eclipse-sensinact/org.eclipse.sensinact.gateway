@@ -55,12 +55,40 @@ public class WebSocketCreator
     private final IQueryHandler queryHandler;
 
     /**
+     * Maximum number of messages waiting to be sent to a client
+     */
+    private final int maxQueuedMessages;
+
+    /**
+     * Maximum number of characters waiting to be sent to a client
+     */
+    private final long maxQueuedCharacters;
+
+    /**
+     * Creates a pool using the default outbound queue limits
+     *
      * @param sessionManager Session manager
      * @param queryHandler   Query handler
      */
     public WebSocketCreator(final SensiNactSessionManager sessionManager, final IQueryHandler queryHandler) {
+        this(sessionManager, queryHandler, WebSocketEndpoint.DEFAULT_MAX_QUEUED_MESSAGES,
+                WebSocketEndpoint.DEFAULT_MAX_QUEUED_CHARACTERS);
+    }
+
+    /**
+     * @param sessionManager      Session manager
+     * @param queryHandler        Query handler
+     * @param maxQueuedMessages   Maximum number of messages waiting to be sent to
+     *                            a client before it is disconnected
+     * @param maxQueuedCharacters Maximum number of characters waiting to be sent
+     *                            to a client before it is disconnected
+     */
+    public WebSocketCreator(final SensiNactSessionManager sessionManager, final IQueryHandler queryHandler,
+            final int maxQueuedMessages, final long maxQueuedCharacters) {
         this.sessionManager = sessionManager;
         this.queryHandler = queryHandler;
+        this.maxQueuedMessages = maxQueuedMessages;
+        this.maxQueuedCharacters = maxQueuedCharacters;
     }
 
     /**
@@ -98,7 +126,8 @@ public class WebSocketCreator
         }
         snaSession.addExpirationListener(this);
 
-        final WebSocketEndpoint wsConnection = new WebSocketEndpoint(this, snaSession, queryHandler);
+        final WebSocketEndpoint wsConnection = new WebSocketEndpoint(this, snaSession, queryHandler, maxQueuedMessages,
+                maxQueuedCharacters);
         sessions.put(snaSession.getSessionId(), wsConnection);
         return wsConnection;
     }

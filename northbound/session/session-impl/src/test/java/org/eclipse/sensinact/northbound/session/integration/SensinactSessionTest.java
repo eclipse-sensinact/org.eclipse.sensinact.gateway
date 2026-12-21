@@ -19,14 +19,27 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 
 import org.eclipse.sensinact.core.authorization.NotPermittedException;
 import org.eclipse.sensinact.core.command.AbstractTwinCommand;
 import org.eclipse.sensinact.core.command.GatewayThread;
 import org.eclipse.sensinact.core.push.DataUpdate;
 import org.eclipse.sensinact.core.push.dto.GenericDto;
+import org.eclipse.sensinact.core.snapshot.ICriterion;
+import org.eclipse.sensinact.core.snapshot.LinkedProviderSnapshot;
+import org.eclipse.sensinact.core.snapshot.ProviderSnapshot;
+import org.eclipse.sensinact.core.snapshot.ResourceSnapshot;
+import org.eclipse.sensinact.core.snapshot.ResourceValueFilter;
+import org.eclipse.sensinact.core.snapshot.ServiceSnapshot;
 import org.eclipse.sensinact.core.twin.SensinactDigitalTwin;
 import org.eclipse.sensinact.core.twin.SensinactProvider;
+import org.eclipse.sensinact.core.twin.SensinactDigitalTwin.SnapshotOption;
+import org.eclipse.sensinact.gateway.geojson.GeoJsonObject;
 import org.eclipse.sensinact.northbound.security.api.UserInfo;
 import org.eclipse.sensinact.northbound.session.NotFoundException;
 import org.eclipse.sensinact.northbound.session.ResourceDescription;
@@ -54,6 +67,7 @@ public class SensinactSessionTest {
     private static final UserInfo BOB = new TestUserInfo("bob", true);
 
     private static final String PROVIDER = "SensinactSessionTestProvider";
+    private static final String LINKED_PROVIDER = "SensinactSessionTestLinkedProvider";
     private static final String SERVICE = "service";
     private static final String RESOURCE = "resource";
 
@@ -78,9 +92,11 @@ public class SensinactSessionTest {
         gt.execute(new AbstractTwinCommand<Void>() {
             @Override
             protected Promise<Void> call(SensinactDigitalTwin twin, PromiseFactory pf) {
-                SensinactProvider sp = twin.getProvider(PROVIDER);
-                if(sp != null) {
-                    sp.delete();
+                for (String name : List.of(PROVIDER, LINKED_PROVIDER)) {
+                    SensinactProvider sp = twin.getProvider(name);
+                    if(sp != null) {
+                        sp.delete();
+                    }
                 }
                 return pf.resolved(null);
             }
@@ -192,6 +208,74 @@ public class SensinactSessionTest {
         void setNonExistentResource() {
             assertThrows(NotPermittedException.class, () -> anonSession.setResourceValue(PROVIDER, "svc", "nonExistent", "value", Instant.now()));
             assertThrows(NotFoundException.class, () -> bobSession.setResourceValue(PROVIDER, "svc", "nonExistent", "value", Instant.now()));
+        }
+    }
+
+    @Nested
+    class SnapshotTests {
+        @BeforeEach
+        void linkProvider(@InjectService DataUpdate push, @InjectService GatewayThread gt) throws Exception {
+            GenericDto dto = new GenericDto();
+            dto.provider = LINKED_PROVIDER;
+            dto.service = SERVICE;
+            dto.resource = RESOURCE;
+            dto.value = 21;
+            dto.type = Integer.class;
+            dto.timestamp = timestamp;
+            push.pushUpdate(dto).getValue();
+
+            gt.execute(new AbstractTwinCommand<Void>() {
+                @Override
+                protected Promise<Void> call(SensinactDigitalTwin twin, PromiseFactory pf) {
+                    twin.getProvider(PROVIDER).addLinkedProvider(twin.getProvider(LINKED_PROVIDER));
+                    return pf.resolved(null);
+                }
+            }).getValue();
+        }
+
+        /**
+         * Selects one provider by name
+         */
+        private ICriterion providerCriterion(String name) {
+            return new ICriterion() {
+                @Override
+                public BiPredicate<ProviderSnapshot, GeoJsonObject> getLocationFilter() {
+                    return null;
+                }
+
+                @Override
+                public Predicate<ProviderSnapshot> getProviderFilter() {
+                    return p -> name.equals(p.getName());
+                }
+
+                @Override
+                public Predicate<ServiceSnapshot> getServiceFilter() {
+                    return null;
+                }
+
+                @Override
+                public Predicate<ResourceSnapshot> getResourceFilter() {
+                    return null;
+                }
+
+                @Override
+                public ResourceValueFilter getResourceValueFilter() {
+                    return null;
+                }
+            };
+        }
+
+        @Test
+        void linkedProvidersWithAndWithoutFilter() {
+            // The options must be honoured whether or not a filter is given
+            for (ICriterion filter : Arrays.asList(null, providerCriterion(PROVIDER))) {
+                String label = filter == null ? "no filter" : "provider filter";
+                ProviderSnapshot snapshot = bobSession
+                        .filteredSnapshot(filter, EnumSet.of(SnapshotOption.INCLUDE_LINKED_PROVIDER_IDS)).stream()
+                        .filter(p -> PROVIDER.equals(p.getName())).findFirst().orElseThrow();
+                assertEquals(List.of(LINKED_PROVIDER),
+                        snapshot.getLinkedProviders().stream().map(LinkedProviderSnapshot::getName).toList(), label);
+            }
         }
     }
 }

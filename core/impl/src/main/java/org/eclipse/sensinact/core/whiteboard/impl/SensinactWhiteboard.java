@@ -49,6 +49,7 @@ import org.eclipse.sensinact.core.annotation.verb.GET;
 import org.eclipse.sensinact.core.annotation.verb.GET.GETs;
 import org.eclipse.sensinact.core.annotation.verb.SET;
 import org.eclipse.sensinact.core.annotation.verb.SET.SETs;
+import org.eclipse.sensinact.core.authorization.SensinactUser;
 import org.eclipse.sensinact.core.command.AbstractSensinactCommand;
 import org.eclipse.sensinact.core.command.GatewayThread;
 import org.eclipse.sensinact.core.metrics.IMetricTimer;
@@ -650,7 +651,7 @@ public class SensinactWhiteboard {
     }
 
     public Promise<Object> act(String modelPackageUri, String model, String provider, String service, String resource,
-            Map<String, Object> arguments) {
+            Map<String, Object> arguments, SensinactUser user) {
 
         final RegistryKey key = new RegistryKey(modelPackageUri, model, service, resource);
         final Optional<WhiteboardContext<WhiteboardAct<?>>> opt = lookupContext(key, provider, actMethodRegistry);
@@ -670,7 +671,7 @@ public class SensinactWhiteboard {
                     "sensinact.whiteboard.act.task." + String.join(".", modelPackageUri, model, service, resource),
                     "sensinact.whiteboard.act.task." + String.join(".", provider, service, resource))) {
                 Promise<?> result = ctx.handler.act(promiseFactory, modelPackageUri, model, provider, service, resource,
-                        arguments);
+                        arguments, user);
                 if (result == null) {
                     d.fail(new NullPointerException(
                             String.format("Whiteboard action handler returned no promise for resource %s/%s/%s/%s",

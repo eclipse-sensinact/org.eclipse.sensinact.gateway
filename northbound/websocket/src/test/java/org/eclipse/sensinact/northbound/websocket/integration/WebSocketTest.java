@@ -29,6 +29,7 @@ import java.util.Random;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.eclipse.jetty.util.BlockingArrayQueue;
@@ -62,7 +63,11 @@ import org.osgi.test.common.annotation.config.WithConfiguration;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
-@WithConfiguration(pid = "sensinact.northbound.websocket", properties = @Property(key = "allow.anonymous", value = "true"))
+// A small character limit, so that the stalled client test does not depend on the socket buffer sizes
+@WithConfiguration(pid = "sensinact.northbound.websocket", properties = {
+        @Property(key = "allow.anonymous", value = "true"),
+        @Property(key = "outbound.max.characters", value = "1048576"),
+})
 @WithConfiguration(pid = "sensinact.session.manager", properties = {
         @Property(key = "auth.policy", value = "ALLOW_ALL"),
         @Property(key = "name", value = "test-session"),
@@ -306,6 +311,113 @@ public class WebSocketTest {
             }
         }
 
+        @Test
+        void testSubscriptionWithoutUri() throws Exception {
+            final GenericDto dto = makeDto("wsTestProviderSubNoUri", "svc", "data", 42, Integer.class);
+            push.pushUpdate(dto).getValue();
+
+            final WSHandler handler = new WSHandler();
+            final CountDownLatch barrier = new CountDownLatch(1);
+            final AtomicReference<Session> sessionRef = new AtomicReference<>();
+            handler.onConnect = s -> {
+                sessionRef.set(s);
+                barrier.countDown();
+            };
+            final BlockingQueue<AbstractResultDTO> resultsHolder = new BlockingArrayQueue<>();
+            handler.onMessage = (s, m) -> {
+                try {
+                    resultsHolder.add(mapper.readValue(m, AbstractResultDTO.class));
+                } catch (JacksonException e) {
+                    fail("Error parsing WS response", e);
+                }
+            };
+
+            try (final WSClient client = new WSClient()) {
+                client.ws.connect(handler, wsUri).get();
+                barrier.await(2, TimeUnit.SECONDS);
+
+                // The uri is optional: it must subscribe to every resource
+                final QuerySubscribeDTO querySub = new QuerySubscribeDTO();
+                querySub.requestId = String.valueOf(new Random().nextInt());
+                sendDTO(sessionRef.get(), querySub);
+
+                AbstractResultDTO rawResult = resultsHolder.poll(1, TimeUnit.SECONDS);
+                assertNotNull(rawResult, "No result to subscribe");
+                assertEquals(200, rawResult.statusCode, "Subscription failed: " + rawResult);
+                final ResultSubscribeDTO subscribeResult = (ResultSubscribeDTO) rawResult;
+                assertNotNull(subscribeResult.subscriptionId, "No subscription ID");
+
+                dto.value = -12;
+                push.pushUpdate(dto).getValue();
+
+                // The subscription is global: skip notifications of other providers
+                final Instant timeout = Instant.now().plus(3, ChronoUnit.SECONDS);
+                boolean found = false;
+                while (!found && Instant.now().isBefore(timeout)) {
+                    rawResult = resultsHolder.poll(500, TimeUnit.MILLISECONDS);
+                    if (rawResult instanceof ResultResourceNotificationDTO notif
+                            && dto.provider.equals(notif.notification.provider)) {
+                        assertEquals(subscribeResult.subscriptionId, notif.subscriptionId);
+                        found = true;
+                    }
+                }
+                assertTrue(found, "No notification");
+            }
+        }
+
+        @Test
+        void testSubscriptionIgnoresSiblingResource() throws Exception {
+            final GenericDto dto = makeDto("wsTestProviderSubSibling", "svc", "data", 42, Integer.class);
+            final GenericDto sibling = makeDto("wsTestProviderSubSibling", "svc", "other", 21, Integer.class);
+            final BulkGenericDto bulk = new BulkGenericDto();
+            bulk.dtos = List.of(dto, sibling);
+            push.pushUpdate(bulk).getValue();
+
+            final WSHandler handler = new WSHandler();
+            final CountDownLatch barrier = new CountDownLatch(1);
+            final AtomicReference<Session> sessionRef = new AtomicReference<>();
+            handler.onConnect = s -> {
+                sessionRef.set(s);
+                barrier.countDown();
+            };
+            final BlockingQueue<AbstractResultDTO> resultsHolder = new BlockingArrayQueue<>();
+            handler.onMessage = (s, m) -> {
+                try {
+                    resultsHolder.add(mapper.readValue(m, AbstractResultDTO.class));
+                } catch (JacksonException e) {
+                    fail("Error parsing WS response", e);
+                }
+            };
+
+            try (final WSClient client = new WSClient()) {
+                client.ws.connect(handler, wsUri).get();
+                barrier.await(2, TimeUnit.SECONDS);
+
+                final QuerySubscribeDTO querySub = new QuerySubscribeDTO();
+                querySub.uri = new SensinactPath(dto.provider, dto.service, dto.resource);
+                querySub.requestId = String.valueOf(new Random().nextInt());
+                sendDTO(sessionRef.get(), querySub);
+
+                AbstractResultDTO rawResult = resultsHolder.poll(1, TimeUnit.SECONDS);
+                assertNotNull(rawResult, "No result to subscribe");
+                assertEquals(200, rawResult.statusCode, "Subscription failed: " + rawResult);
+
+                // Update the sibling first, then the target resource
+                sibling.value = 22;
+                push.pushUpdate(sibling).getValue();
+                dto.value = -12;
+                push.pushUpdate(dto).getValue();
+
+                rawResult = resultsHolder.poll(1, TimeUnit.SECONDS);
+                assertNotNull(rawResult, "No notification");
+                final ResultResourceNotificationDTO notif = (ResultResourceNotificationDTO) rawResult;
+                assertEquals(dto.resource, notif.notification.resource);
+                assertEquals(dto.value, ((ResourceDataNotificationDTO) notif.notification).newValue);
+
+                assertNull(resultsHolder.poll(1, TimeUnit.SECONDS), "Got a notification for the sibling");
+            }
+        }
+
         private static final String SUBSCRIBE_PROVIDER_1 = "wsTestProviderSubFilter1";
         private static final String SUBSCRIBE_PROVIDER_2 = "wsTestProviderSubFilter2";
 
@@ -461,6 +573,90 @@ public class WebSocketTest {
 
                 // Wait of a notification
                 assertNull(resultsHolder.poll(1, TimeUnit.SECONDS), "Got a notification");
+            }
+        }
+
+        /**
+         * A client that stops reading must not delay the notifications of another
+         * client, and is disconnected once too many messages wait for it
+         */
+        @Test
+        void testStalledClientDoesNotDelayOtherSubscribers() throws Exception {
+            // About 20 MB, far more than the socket buffers and the 1 MB outbound queue of the stalled client
+            final int nbUpdates = 800;
+            final String largeValue = "x".repeat(25_000);
+
+            final GenericDto dto = makeDto("wsTestProviderStalled", "svc", "data", "initial", String.class);
+            push.pushUpdate(dto).getValue();
+            final SensinactPath path = new SensinactPath(dto.provider, dto.service, dto.resource);
+
+            // The stalled client blocks its reading thread on its first notification
+            final CountDownLatch stalled = new CountDownLatch(1);
+            final CountDownLatch release = new CountDownLatch(1);
+            final CountDownLatch stalledClosed = new CountDownLatch(1);
+            final AtomicBoolean blockedOnce = new AtomicBoolean();
+            final BlockingQueue<AbstractResultDTO> stalledResults = new BlockingArrayQueue<>();
+            final WSHandler stalledHandler = new WSHandler();
+            stalledHandler.onMessage = (s, m) -> {
+                final AbstractResultDTO result = mapper.readValue(m, AbstractResultDTO.class);
+                stalledResults.add(result);
+                if (result instanceof ResultResourceNotificationDTO && blockedOnce.compareAndSet(false, true)) {
+                    stalled.countDown();
+                    try {
+                        release.await(2, TimeUnit.MINUTES);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            };
+            stalledHandler.onClose = (s, c) -> stalledClosed.countDown();
+            stalledHandler.onError = (s, t) -> stalledClosed.countDown();
+
+            final BlockingQueue<AbstractResultDTO> healthyResults = new BlockingArrayQueue<>();
+            final WSHandler healthyHandler = new WSHandler();
+            healthyHandler.onMessage = (s, m) -> healthyResults.add(mapper.readValue(m, AbstractResultDTO.class));
+
+            try (WSClient stalledClient = new WSClient(); WSClient healthyClient = new WSClient()) {
+                stalledClient.ws.setMaxTextMessageSize(1024 * 1024);
+                healthyClient.ws.setMaxTextMessageSize(1024 * 1024);
+
+                final Session stalledSession = stalledClient.ws.connect(stalledHandler, wsUri).get(5,
+                        TimeUnit.SECONDS);
+                final Session healthySession = healthyClient.ws.connect(healthyHandler, wsUri).get(5,
+                        TimeUnit.SECONDS);
+
+                final QuerySubscribeDTO querySub = new QuerySubscribeDTO();
+                querySub.uri = path;
+                sendDTO(stalledSession, querySub);
+                assertInstanceOf(ResultSubscribeDTO.class, stalledResults.poll(2, TimeUnit.SECONDS));
+                sendDTO(healthySession, querySub);
+                assertInstanceOf(ResultSubscribeDTO.class, healthyResults.poll(2, TimeUnit.SECONDS));
+
+                // Stall the first client
+                dto.value = largeValue + 0;
+                push.pushUpdate(dto).getValue();
+                assertTrue(stalled.await(5, TimeUnit.SECONDS), "The stalled client did not get a notification");
+
+                // The healthy client keeps getting its notifications, in order. Updates are
+                // paced on it, so that only the stalled client falls behind.
+                for (int i = 0; i < nbUpdates; i++) {
+                    if (i > 0) {
+                        dto.value = largeValue + i;
+                        push.pushUpdate(dto).getValue();
+                    }
+                    final AbstractResultDTO rawResult = healthyResults.poll(5, TimeUnit.SECONDS);
+                    assertNotNull(rawResult, "Missing notification " + i);
+                    final ResultResourceNotificationDTO notif = assertInstanceOf(
+                            ResultResourceNotificationDTO.class, rawResult);
+                    assertEquals(largeValue + i, ((ResourceDataNotificationDTO) notif.notification).newValue);
+                }
+
+                // The stalled client was disconnected
+                release.countDown();
+                assertTrue(stalledClosed.await(10, TimeUnit.SECONDS), "The stalled client was not disconnected");
+                assertTrue(stalledResults.size() < nbUpdates, "The stalled client got every notification");
+            } finally {
+                release.countDown();
             }
         }
     }

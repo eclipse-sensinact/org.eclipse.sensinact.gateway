@@ -74,8 +74,9 @@ public class ProvidersModelCache implements TypedEventHandler<LifecycleNotificat
     void activate(final BundleContext ctx) throws Exception {
         // Register to events before getting the list of models, to avoid losing some in
         // between the calls
+        // Only provider-level events (LIFECYCLE/<model>/<provider>) are needed
         svcReg = ctx.registerService(TypedEventHandler.class, this,
-                new Hashtable<>(Map.of(TypedEventConstants.TYPED_EVENT_TOPICS, new String[] { "LIFECYCLE/*" })));
+                new Hashtable<>(Map.of(TypedEventConstants.TYPED_EVENT_TOPICS, new String[] { "LIFECYCLE/+/+" })));
 
         // Load current models
         providerModel.putAll(thread.execute(new AbstractTwinCommand<Map<String, ModelDetails>>() {
