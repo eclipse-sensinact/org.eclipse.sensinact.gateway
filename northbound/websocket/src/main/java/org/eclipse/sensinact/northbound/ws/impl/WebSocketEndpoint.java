@@ -300,7 +300,7 @@ public class WebSocketEndpoint {
             query = mapper.readValue(strContent, AbstractQueryDTO.class);
         } catch (Throwable t) {
             logger.error("Error parsing WebSocket query: {}", t.getMessage(), t);
-            sendError(wsSession, null, 400, "Error parsing query: " + t.getMessage());
+            sendError(wsSession, null, null, 400, "Error parsing query: " + t.getMessage());
             return;
         }
 
@@ -325,10 +325,10 @@ public class WebSocketEndpoint {
             sendResult(wsSession, result);
         } catch (StatusException e) {
             logger.error("Error handling query {}: {}", query, e.getMessage(), e);
-            sendError(wsSession, query.uri, e.statusCode, "Error running query: " + e.getMessage());
+            sendError(wsSession, query.requestId, query.uri, e.statusCode, "Error running query: " + e.getMessage());
         } catch (Throwable t) {
             logger.error("Error handling query {}: {}", query, t.getMessage(), t);
-            sendError(wsSession, query.uri, 500, "Error running query: " + t.getMessage());
+            sendError(wsSession, query.requestId, query.uri, 500, "Error running query: " + t.getMessage());
         }
     }
 
@@ -553,12 +553,12 @@ public class WebSocketEndpoint {
     private String handleSnapshotSubscription(QuerySubscribeDTO query, SensinactPath path,
             PendingSubscription subscription) throws StatusException {
         if(query.filter == null || query.filter.isBlank()) {
-            sendError(wsSession.get(), path, 400, "A filter is required for snapshot subscriptions");
+            sendError(wsSession.get(), query.requestId, path, 400, "A filter is required for snapshot subscriptions");
             return null;
         }
 
         if(path != null && !path.isEmpty()) {
-            sendError(wsSession.get(), path, 400, "A path must not be used with snapshot subscriptions");
+            sendError(wsSession.get(), query.requestId, path, 400, "A path must not be used with snapshot subscriptions");
             return null;
         }
 
@@ -794,20 +794,22 @@ public class WebSocketEndpoint {
      */
     private void sendResult(final Session session, final AbstractResultDTO dto) {
         send(session, mapper.writeValueAsString(dto),
-                e -> sendError(session, null, 500, "Error sending results: " + e.getMessage()));
+                e -> sendError(session, dto.requestId, null, 500, "Error sending results: " + e.getMessage()));
     }
 
     /**
      * Sends an error to the client
      *
      * @param session      WebSocket session
-     * @param uri          Target URI, if known
+     * @param requestId    ID of the failed request, if known
+     * @param target       Target path, if known
      * @param statusCode   Error status code
      * @param errorMessage Error message
      */
-    private void sendError(final Session session, final SensinactPath target, final int statusCode,
-            final String errorMessage) {
+    private void sendError(final Session session, final String requestId, final SensinactPath target,
+            final int statusCode, final String errorMessage) {
         final AbstractResultDTO dto = new ErrorResultDTO();
+        dto.requestId = requestId;
         dto.uri = target != null ? target.toUri() : null;
         dto.statusCode = statusCode;
         dto.error = errorMessage;

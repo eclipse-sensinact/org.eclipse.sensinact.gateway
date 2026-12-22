@@ -185,6 +185,43 @@ public class WebSocketTest {
         assertTrue(svcList.services.contains(dto.service), "Provider service is missing");
     }
 
+    /**
+     * A refused subscription is answered with the ID of its request
+     */
+    @Test
+    void testRefusedSubscriptions() throws Exception {
+        final WSHandler handler = new WSHandler();
+        final BlockingQueue<AbstractResultDTO> results = new BlockingArrayQueue<>();
+        handler.onMessage = (s, m) -> results.add(mapper.readValue(m, AbstractResultDTO.class));
+
+        final SensinactPath path = new SensinactPath("provider");
+        try (final WSClient client = new WSClient()) {
+            final Session session = client.ws.connect(handler, wsUri).get(5, TimeUnit.SECONDS);
+            checkRefused(session, results, SubscriptionType.EVENTS, null, "filter", 500);
+            checkRefused(session, results, SubscriptionType.SNAPSHOTS, null, "filter", 500);
+            checkRefused(session, results, SubscriptionType.SNAPSHOTS, null, null, 400);
+            checkRefused(session, results, SubscriptionType.SNAPSHOTS, path, "filter", 400);
+        }
+    }
+
+    private void checkRefused(final Session session, final BlockingQueue<AbstractResultDTO> results,
+            final SubscriptionType type, final SensinactPath path, final String filter, final int statusCode)
+            throws Exception {
+        final QuerySubscribeDTO query = new QuerySubscribeDTO();
+        query.requestId = String.valueOf(new Random().nextInt());
+        query.subscriptionType = type;
+        query.uri = path;
+        query.filter = filter;
+        query.filterLanguage = "unknown";
+        sendDTO(session, query);
+
+        final AbstractResultDTO result = results.poll(5, TimeUnit.SECONDS);
+        assertNotNull(result, "No answer to the subscription");
+        assertEquals(EResultType.ERROR, result.type);
+        assertEquals(statusCode, result.statusCode);
+        assertEquals(query.requestId, result.requestId);
+    }
+
     @Nested
     class EventSubscriptions {
         @Test

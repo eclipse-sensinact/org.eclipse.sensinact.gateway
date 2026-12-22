@@ -37,10 +37,12 @@ import org.eclipse.sensinact.core.notification.ClientDataListener;
 import org.eclipse.sensinact.core.notification.ResourceDataNotification;
 import org.eclipse.sensinact.northbound.query.api.AbstractResultDTO;
 import org.eclipse.sensinact.northbound.query.api.IQueryHandler;
+import org.eclipse.sensinact.northbound.query.api.StatusException;
 import org.eclipse.sensinact.northbound.query.dto.SensinactPath;
 import org.eclipse.sensinact.northbound.query.dto.notification.ResourceDataNotificationDTO;
 import org.eclipse.sensinact.northbound.query.dto.notification.ResultResourceNotificationDTO;
 import org.eclipse.sensinact.northbound.query.dto.query.QuerySubscribeDTO;
+import org.eclipse.sensinact.northbound.query.dto.query.QueryUnsubscribeDTO;
 import org.eclipse.sensinact.northbound.query.dto.result.ResultSubscribeDTO;
 import org.eclipse.sensinact.northbound.session.SensiNactSession;
 import org.junit.jupiter.api.Test;
@@ -123,6 +125,51 @@ class WebSocketEndpointTest {
             assertEquals(SUBSCRIPTION_ID, notification.subscriptionId);
             assertEquals(n, ((ResourceDataNotificationDTO) notification.notification).newValue);
         }
+    }
+
+    /**
+     * A client can only match an error with its query through the request ID
+     */
+    @Test
+    void errorsCarryTheRequestId() throws Exception {
+        final IQueryHandler queryHandler = mock(IQueryHandler.class);
+        when(queryHandler.parseFilter(any(), any()))
+                .thenThrow(new StatusException(501, "No filter implementation available"))
+                .thenThrow(new IllegalStateException("Unexpected"));
+        final List<String> written = new CopyOnWriteArrayList<>();
+        final RemoteEndpoint remote = mock(RemoteEndpoint.class);
+        doAnswer(i -> {
+            written.add(i.getArgument(0));
+            final WriteCallback callback = i.getArgument(1);
+            if (written.size() == 3) {
+                // The result of the unsubscription cannot be written
+                callback.writeFailed(new Exception("Write failure"));
+            } else {
+                callback.writeSuccess();
+            }
+            return null;
+        }).when(remote).sendString(anyString(), any(WriteCallback.class));
+        final Session session = mock(Session.class);
+        when(session.getRemote()).thenReturn(remote);
+        when(session.isOpen()).thenReturn(true);
+        final WebSocketEndpoint endpoint = new WebSocketEndpoint(mock(WebSocketCreator.class),
+                mock(SensiNactSession.class), queryHandler);
+        endpoint.open(session);
+
+        final QuerySubscribeDTO subscribe = new QuerySubscribeDTO();
+        subscribe.filter = "[]";
+        for (final String requestId : List.of("status", "unexpected")) {
+            subscribe.requestId = requestId;
+            endpoint.onMessage(session, mapper.writeValueAsString(subscribe));
+        }
+        final QueryUnsubscribeDTO unsubscribe = new QueryUnsubscribeDTO();
+        unsubscribe.requestId = "write";
+        unsubscribe.subscriptionId = "unknown";
+        endpoint.onMessage(session, mapper.writeValueAsString(unsubscribe));
+
+        final List<String> errors = written.stream().map(m -> mapper.readValue(m, AbstractResultDTO.class))
+                .map(r -> r.statusCode + " " + r.requestId).toList();
+        assertEquals(List.of("501 status", "500 unexpected", "404 write", "500 write"), errors);
     }
 
     /**
